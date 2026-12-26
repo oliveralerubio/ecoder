@@ -1,0 +1,55 @@
+namespace resumen
+
+/// Los comienzos, como `AAAA-MM-DD HH:MM` en Bogotá, de los eventos de ese intervalo UTC.
+priv fn comienzos(cuerpo: str, desde: str, hasta: str) -> Vec<str> needs { std.sys.Fs } fails { time.TzError, std.sys.IoError } {
+    let local = time.load_system("America/Bogota")?
+    let v = eventos_ics("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\n${cuerpo.replace("|", "\n")}\nEND:VEVENT\nEND:VCALENDAR\n", segundos(desde) ?? 0, segundos(hasta) ?? 0, local)
+    [ "${dia(e.inicio, local)} ${hora(e.inicio, local)}" for e in v]
+}
+
+test "una serie sigue la hora de su zona aunque cambie el horario de verano" {
+    provide { std.sys.SystemFs } {
+        let serie = "DTSTART;TZID=America/New_York:20261026T090000|DURATION:PT30M|RRULE:FREQ=WEEKLY;BYDAY=MO"
+        assert comienzos(serie, "2026-10-25T00:00:00Z", "2026-11-04T00:00:00Z")? == ["2026-10-26 08:00", "2026-11-02 09:00"]
+        // Outlook escribe la misma zona con otro nombre.
+        assert comienzos(serie.replace("America/New_York", "Eastern Standard Time"), "2026-11-01T00:00:00Z", "2026-11-04T00:00:00Z")? == ["2026-11-02 09:00"]
+    }
+}
+
+test "excepciones, cambios y anulaciones de una serie" {
+    provide { std.sys.SystemFs } {
+        let serie = "DTSTART:20261201T150000Z|DTEND:20261201T160000Z|RRULE:FREQ=DAILY;COUNT=5|EXDATE:20261202T150000Z"
+        let movida = "$serie|END:VEVENT|BEGIN:VEVENT|UID:a|RECURRENCE-ID:20261203T150000Z|DTSTART:20261203T200000Z"
+        assert comienzos(movida, "2026-12-01T00:00:00Z", "2026-12-31T00:00:00Z")? == ["2026-12-01 10:00", "2026-12-04 10:00", "2026-12-05 10:00", "2026-12-03 15:00"]
+        assert comienzos("$movida|STATUS:CANCELLED", "2026-12-03T00:00:00Z", "2026-12-04T00:00:00Z")?.is_empty()
+    }
+}
+
+test "el mes por ordinal, por posición y hasta una fecha" {
+    provide { std.sys.SystemFs } {
+        assert comienzos("DTSTART:20261031T150000Z|RRULE:FREQ=MONTHLY", "2026-11-01T00:00:00Z", "2027-01-01T00:00:00Z")? == ["2026-12-31 10:00"]
+        assert comienzos("DTSTART:20261030T150000Z|RRULE:FREQ=MONTHLY;BYDAY=-1FR;UNTIL=20261127", "2026-11-01T00:00:00Z", "2027-02-01T00:00:00Z")? == ["2026-11-27 10:00"]
+        assert comienzos("DTSTART:20261008T150000Z|RRULE:FREQ=MONTHLY;INTERVAL=2;BYDAY=TU,WE,TH;BYSETPOS=2", "2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z")? == ["2026-12-02 10:00"]
+    }
+}
+
+test "lo que no se entiende se salta sin caerse" {
+    provide { std.sys.SystemFs } {
+        for malo in ["DTSTART:2026", "DTSTART:99999999T999999Z", "DTSTART:á", "DTSTART;VALUE=DATE:20261221", "DTSTART:20261221T100000Z|STATUS:CANCELLED", "RRULE:FREQ=DAILY", "DTSTART:20261221T100000Z|DTEND:x|RRULE:FREQ=WEEKLY;BYDAY=á,X;INTERVAL=0;COUNT=x|EXDATE:20261221T100000Z", "SIN DOS PUNTOS"] {
+            assert comienzos(malo, "2026-12-21T00:00:00Z", "2026-12-22T00:00:00Z")?.is_empty()
+        }
+        assert comienzos("DTSTART:00010101T000000Z|RRULE:FREQ=MONTHLY;INTERVAL=1000", "2026-12-21T00:00:00Z", "2026-12-22T00:00:00Z")?.is_empty()
+    }
+}
+
+@tag("real")
+test "curl falla sin decir la dirección" {
+    provide { std.sys.SystemProcess, Programas.Sistema } {
+        match try bajar("https://127.0.0.1:1/secreto", [("k", "clave")]) {
+            .Err(e) => { assert e.causa == "curl terminó con el código 7" }
+            .Ok(_) => { assert false }
+        }
+        Programas.lanzar(["true"])?
+        match try Programas.lanzar(["sh", "-c", "echo malo >&2; exit 3"]) { .Err(e) => { assert e.causa == "sh: malo" }, .Ok(_) => { assert false } }
+    }
+}

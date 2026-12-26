@@ -1,0 +1,419 @@
+namespace resumen
+
+/// Un evento de calendario a la hora de la reunión. Las horas son segundos desde 1970.
+pub struct Evento {
+    pub calendario: str
+    pub titulo: str
+    pub inicio: i64
+    pub organizador: str = ""
+    pub correos: Vec<str>
+    pub nombres: Vec<str>
+    pub descripcion: str = ""
+}
+
+/// Una fecha de iCalendar: hora de pared (en segundos, como si fuera UTC) y su zona. `zona` vacía es la local.
+priv struct Momento {
+    pared: i64
+    zona: str = ""
+    solo_fecha: bool = false
+}
+
+priv struct Propiedad {
+    nombre: str
+    params: Vec<(str, str)>
+    valor: str
+}
+
+priv fn Propiedad.param(p: Propiedad, nombre: str) -> str {
+    for x in p.params { if x.0 == nombre { return x.1.clone() } }
+    ""
+}
+
+/// `NOMBRE;PARAM="a;b":valor`. Los dos puntos dentro de comillas no separan.
+priv fn propiedad(linea: str) -> Option<Propiedad> {
+    let cortes: Vec<u64> = []
+    let comillas = false
+    let fin: u64 = linea.len()
+    for i in 0..linea.len() {
+        let c = linea.byte(i)
+        if c == '"' { comillas = !comillas }
+        if comillas { continue }
+        if c == ';' { cortes.push(i) }
+        if c == ':' {
+            fin = i
+            break
+        }
+    }
+    if fin == linea.len() { return .None }
+    cortes.push(fin)
+    let p = Propiedad { nombre: std.text.ascii_upper_str(linea[0..cortes[0]].clone()), params: [], valor: desde(linea, fin + 1) }
+    for k in 1..cortes.len() {
+        if partir(linea[(cortes[k - 1] + 1)..cortes[k]], "=") is .Some(par) {
+            p.params.push((std.text.ascii_upper_str(par.0), par.1.replace("\"", "")))
+        }
+    }
+    .Some(p)
+}
+
+/// Une las líneas partidas: una que empieza por espacio sigue a la anterior.
+priv fn lineas_ics(fuente: str) -> Vec<str> {
+    let salida: Vec<str> = []
+    for cruda in fuente.replace("\r\n", "\n").split("\n") {
+        if (cruda.starts_with(" ") || cruda.starts_with("\t")) && !salida.is_empty() {
+            let ultima = salida.len() - 1
+            salida[ultima].push(cruda[1..cruda.len()])
+        } else {
+            salida.push(cruda.clone())
+        }
+    }
+    salida
+}
+
+priv fn sin_escapes(s: str) -> str {
+    let salida = ""
+    let escape = false
+    for c in s.chars() {
+        if escape {
+            std.text.push_scalar(mut salida, if c == 'n' || c == 'N' { 10 } else { c })
+            escape = false
+        } else if c == '\\' {
+            escape = true
+        } else {
+            std.text.push_scalar(mut salida, c)
+        }
+    }
+    salida
+}
+
+priv fn solo_digitos(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    !s.is_empty()
+}
+
+priv fn numero(s: str) -> Option<i64> { (try std.text.parse_i64(s)).ok() }
+
+/// `20261220`, `20261220T100000` o `20261220T100000Z`.
+priv fn momento(valor: str, zona: str) -> Option<Momento> {
+    let utc = valor.ends_with("Z")
+    let s = if utc { valor[0..(valor.len() - 1)].clone() } else { valor.clone() }
+    if s.len() != 8 && s.len() != 15 { return .None }
+    for i in 0..s.len() { if i != 8 && !std.text.is_ascii_digit(s.byte(i)) { return .None } }
+    if s.len() == 15 && s.byte(8) != 'T' { return .None }
+    let fecha = std.time.parse_date("${s[0..4]}-${s[4..6]}-${s[6..8]}") catch { std.Malformed { .. } => return .None }
+    let dia = std.time.days_from_civil(fecha) * 86400
+    if s.len() == 8 { return .Some(Momento { pared: dia, solo_fecha: true }) }
+    let seg = (numero(s[9..11]) ?? 0) * 3600 + (numero(s[11..13]) ?? 0) * 60 + (numero(s[13..15]) ?? 0)
+    .Some(Momento { pared: dia + seg, zona: if utc { "UTC" } else { zona.clone() } })
+}
+
+/// `P1DT2H30M`, en segundos.
+priv fn duracion(s: str) -> i64 {
+    let total: i64 = 0
+    let n: i64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if std.text.is_ascii_digit(c) {
+            n = if n > 100000 { n } else { n * 10 + (c - '0').to_i64() }
+            continue
+        }
+        let unidad: i64 = match c { 'W' => 604800, 'D' => 86400, 'H' => 3600, 'M' => 60, 'S' => 1, _ => 0 }
+        total += n * unidad
+        n = 0
+    }
+    total
+}
+
+/// Zonas con nombre de Windows, que es como las escribe Outlook.
+priv const ZONAS_WINDOWS: [(str, str); 16] = [
+    ("SA Pacific Standard Time", "America/Bogota")
+    ("Eastern Standard Time", "America/New_York")
+    ("Central Standard Time", "America/Chicago")
+    ("Mountain Standard Time", "America/Denver")
+    ("US Mountain Standard Time", "America/Phoenix")
+    ("Pacific Standard Time", "America/Los_Angeles")
+    ("Central Standard Time (Mexico)", "America/Mexico_City")
+    ("Central America Standard Time", "America/Guatemala")
+    ("SA Western Standard Time", "America/La_Paz")
+    ("Venezuela Standard Time", "America/Caracas")
+    ("Pacific SA Standard Time", "America/Santiago")
+    ("Argentina Standard Time", "America/Argentina/Buenos_Aires")
+    ("E. South America Standard Time", "America/Sao_Paulo")
+    ("GMT Standard Time", "Europe/London")
+    ("Romance Standard Time", "Europe/Madrid")
+    ("India Standard Time", "Asia/Kolkata")
+]
+
+/// Las zonas ya leídas del disco. Una que no se conoce cuenta como la local.
+priv struct Zonas {
+    local: time.TimeZone
+    leidas: Map<str, time.TimeZone>
+}
+
+priv fn cargar_zona(mut z: Zonas, nombre: str) needs { std.sys.Fs } {
+    if nombre.is_empty() || z.leidas.contains(nombre) { return }
+    if nombre == "UTC" {
+        z.leidas.insert("UTC", time.TimeZone.utc())
+        return
+    }
+    let iana = nombre.clone()
+    for par in ZONAS_WINDOWS { if par.0 == nombre { iana = par.1.clone() } }
+    let leida = time.load_system(iana) catch { time.TzError { .. } | std.sys.IoError { .. } => z.local.clone() }
+    z.leidas.insert(nombre.clone(), leida)
+}
+
+/// El instante de una hora de pared. Una hora que se repite es la primera; una que se salta usa el horario de antes.
+priv fn instante(z: Zonas, pared: i64, zona: str) -> i64 {
+    let r = match z.leidas.get_view(zona) {
+        .Some(tz) => tz.resolve_local(pared)
+        .None => z.local.resolve_local(pared)
+    }
+    let info = match r {
+        .Unique(i) => i.offset_secs
+        .Ambiguous { earlier, .. } => earlier.offset_secs
+        .Gap { before, .. } => before.offset_secs
+    }
+    pared - info.to_i64()
+}
+
+priv struct Componente {
+    uid: str = ""
+    inicio: Option<Momento> = .None
+    fin: Option<Momento> = .None
+    dura: i64 = 0
+    regla: str = ""
+    excepto: Vec<Momento>
+    /// La repetición de su serie a la que sustituye.
+    reemplaza: Option<Momento> = .None
+    cancelado: bool = false
+    evento: Evento
+}
+
+priv fn componentes(fuente: str) -> Vec<Componente> {
+    let salida: Vec<Componente> = []
+    let nombre_cal = ""
+    let abierto: Option<Componente> = .None
+    // Una alarma dentro del evento tiene su propia descripción.
+    let anidado: u64 = 0
+    for linea in lineas_ics(fuente) {
+        let .Some(p) = propiedad(linea) else { continue }
+        if p.nombre == "X-WR-CALNAME" { nombre_cal = una_linea(sin_escapes(p.valor)) }
+        if p.nombre == "BEGIN" {
+            if p.valor.trim() == "VEVENT" {
+                abierto = .Some(Componente { excepto: [], evento: Evento { calendario: nombre_cal.clone(), titulo: "", inicio: 0, correos: [], nombres: [] } })
+                anidado = 0
+            } else {
+                anidado += 1
+            }
+            continue
+        }
+        if p.nombre == "END" {
+            if p.valor.trim() == "VEVENT" {
+                if std.mem.replace(mut abierto, .None) is .Some(c) { salida.push(c.clone()) }
+            } else if anidado > 0 {
+                anidado -= 1
+            }
+            continue
+        }
+        if anidado > 0 { continue }
+        let .Some(c) = std.mem.replace(mut abierto, .None) else { continue }
+        anotar(mut c, p)
+        abierto = .Some(c)
+    }
+    salida
+}
+
+priv fn anotar(mut c: Componente, p: Propiedad) {
+    let zona = p.param("TZID")
+    match p.nombre {
+        "UID" => c.uid = p.valor.clone()
+        "DTSTART" => c.inicio = momento(p.valor, zona)
+        "DTEND" => c.fin = momento(p.valor, zona)
+        "DURATION" => c.dura = duracion(p.valor)
+        "RRULE" => c.regla = p.valor.clone()
+        "RECURRENCE-ID" => c.reemplaza = momento(p.valor, zona)
+        "STATUS" => c.cancelado = p.valor.trim() == "CANCELLED"
+        "EXDATE" => { for v in p.valor.split(",") { if momento(v, zona) is .Some(m) { c.excepto.push(m.clone()) } } }
+        "SUMMARY" => c.evento.titulo = una_linea(sin_escapes(p.valor))
+        "DESCRIPTION" => c.evento.descripcion = recortar(sin_escapes(p.valor), 600)
+        "ORGANIZER" => c.evento.organizador = correo(p.valor)
+        "ATTENDEE" => {
+            c.evento.correos.push(correo(p.valor))
+            let nombre = una_linea(p.param("CN"))
+            if !nombre.is_empty() && !nombre.contains("@") { c.evento.nombres.push(nombre) }
+        }
+        _ => {}
+    }
+}
+
+priv fn correo(valor: str) -> str { sin_prefijo(std.text.ascii_lower_str(valor.trim()), "mailto:") ?? std.text.ascii_lower_str(valor.trim()) }
+
+@derive(Copy)
+priv struct DiaRegla {
+    /// 0 es lunes.
+    dia: i64
+    /// `2TU` es 2, `-1FR` es -1 y `MO` es 0: todos.
+    orden: i64
+}
+
+priv struct Regla {
+    frecuencia: str = ""
+    cada: i64 = 1
+    veces: i64 = 0
+    hasta: Option<Momento> = .None
+    dias: Vec<DiaRegla>
+    dias_mes: Vec<i64>
+    posiciones: Vec<i64>
+    /// Primer día de la semana.
+    semana: i64 = 0
+}
+
+priv fn dia_semana(s: str) -> Option<i64> {
+    match s { "MO" => .Some(0), "TU" => .Some(1), "WE" => .Some(2), "TH" => .Some(3), "FR" => .Some(4), "SA" => .Some(5), "SU" => .Some(6), _ => .None }
+}
+
+priv fn numeros(s: str) -> Vec<i64> {
+    let salida: Vec<i64> = []
+    for x in s.split(",") { if numero(x) is .Some(n) && n >= -366 && n <= 366 { salida.push(n) } }
+    salida
+}
+
+priv fn regla(s: str, zona: str) -> Regla {
+    let r = Regla { dias: [], dias_mes: [], posiciones: [] }
+    for parte in s.split(";") {
+        let .Some(par) = partir(parte, "=") else { continue }
+        match par.0 {
+            "FREQ" => r.frecuencia = par.1.trim()
+            "INTERVAL" => { if numero(par.1) is .Some(n) && n >= 1 && n <= 1000 { r.cada = n } }
+            "COUNT" => { if numero(par.1) is .Some(n) && n >= 1 { r.veces = n } }
+            "UNTIL" => r.hasta = momento(par.1.trim(), zona)
+            "WKST" => r.semana = dia_semana(par.1.trim()) ?? 0
+            "BYMONTHDAY" => r.dias_mes = numeros(par.1)
+            "BYSETPOS" => r.posiciones = numeros(par.1)
+            "BYDAY" => {
+                for d in par.1.split(",") {
+                    if d.len() < 2 || !d.is_char_boundary(d.len() - 2) { continue }
+                    let antes = d[0..(d.len() - 2)].clone().replace("+", "")
+                    if dia_semana(d[(d.len() - 2)..d.len()]) is .Some(n) { r.dias.push(DiaRegla { dia: n, orden: numero(antes) ?? 0 }) }
+                }
+            }
+            _ => {}
+        }
+    }
+    r
+}
+
+/// Día de la semana de un día contado desde 1970; 0 es lunes.
+priv fn semana_de(dia: i64) -> i64 { ((dia + 3) % 7 + 7) % 7 }
+
+/// El primer día que pertenece al periodo `k` de la serie que empieza en `dia0`.
+priv fn principio(r: Regla, dia0: i64, k: i64) -> i64 {
+    match r.frecuencia {
+        "DAILY" => dia0 + k * r.cada
+        "WEEKLY" => dia0 - (semana_de(dia0) - r.semana + 7) % 7 + k * r.cada * 7
+        _ => {
+            let d = std.time.civil_from_days(dia0)
+            let primero = std.time.add_days(d, 1 - d.day.to_i64())
+            std.time.days_from_civil(std.time.add_months(primero, k * r.cada))
+        }
+    }
+}
+
+/// Los días del periodo `k` en que cae la serie, en orden.
+priv fn dias_del_periodo(r: Regla, dia0: i64, k: i64) -> Vec<i64> {
+    let base = principio(r, dia0, k)
+    let salida: Vec<i64> = []
+    match r.frecuencia {
+        "DAILY" => { if r.dias.is_empty() || r.dias.any({ d => d.dia == semana_de(base) }) { salida.push(base) } }
+        "WEEKLY" => {
+            for i in 0..7 {
+                let d = base + i.to_i64()
+                let toca = if r.dias.is_empty() { semana_de(d) == semana_de(dia0) } else { r.dias.any({ x => x.dia == semana_de(d) }) }
+                if toca { salida.push(d) }
+            }
+        }
+        _ => {
+            let primero = std.time.civil_from_days(base)
+            let largo_mes = std.time.days_in_month(primero.year, primero.month).to_i64()
+            for i in 1..=largo_mes {
+                let d = base + i - 1
+                let por_semana = r.dias.any({ x => x.dia == semana_de(d) && (x.orden == 0 || x.orden == (i - 1) / 7 + 1 || x.orden == -((largo_mes - i) / 7 + 1)) })
+                let por_dia = r.dias_mes.contains(i) || r.dias_mes.contains(i - largo_mes - 1)
+                let toca = if r.dias.is_empty() && r.dias_mes.is_empty() {
+                    i == std.time.civil_from_days(dia0).day.to_i64()
+                } else {
+                    (r.dias.is_empty() || por_semana) && (r.dias_mes.is_empty() || por_dia)
+                }
+                if toca { salida.push(d) }
+            }
+        }
+    }
+    if r.posiciones.is_empty() { return salida }
+    let elegidos: Vec<i64> = []
+    let n = salida.len().to_i64()
+    for i in 0..salida.len() {
+        let pos = i.to_i64() + 1
+        if r.posiciones.contains(pos) || r.posiciones.contains(pos - n - 1) { elegidos.push(salida[i]) }
+    }
+    elegidos
+}
+
+/// Los comienzos de la serie dentro de la ventana, contando la duración.
+priv fn repeticiones(z: Zonas, inicio: Momento, dura: i64, r: Regla, lo: i64, hi: i64) -> Vec<i64> {
+    let salida: Vec<i64> = []
+    let dia0 = (inicio.pared - (inicio.pared % 86400 + 86400) % 86400) / 86400
+    let hora = inicio.pared - dia0 * 86400
+    let tope: i64 = match r.hasta {
+        .Some(m) if m.solo_fecha => instante(z, m.pared + 86399, inicio.zona)
+        .Some(m) => instante(z, m.pared, m.zona)
+        .None => std.i64.MAX
+    }
+    let vistas: i64 = 0
+    let k: i64 = 0
+    // Un día de margen por la diferencia entre la hora de pared y UTC.
+    while principio(r, dia0, k) * 86400 <= hi + 86400 {
+        for d in dias_del_periodo(r, dia0, k) {
+            if d < dia0 { continue }
+            let t = instante(z, d * 86400 + hora, inicio.zona)
+            vistas += 1
+            if t > tope || (r.veces > 0 && vistas > r.veces) { return salida }
+            if toca_ventana(t, dura, lo, hi) { salida.push(t) }
+        }
+        k += 1
+    }
+    salida
+}
+
+priv fn toca_ventana(t: i64, dura: i64, lo: i64, hi: i64) -> bool { t < hi && (t + dura > lo || t >= lo) }
+
+/// Los eventos de un calendario ICS que se cruzan con `lo..hi` (segundos desde 1970), sin los de día entero ni los cancelados.
+pub fn eventos_ics(fuente: str, lo: i64, hi: i64, local: time.TimeZone) -> Vec<Evento> needs { std.sys.Fs } {
+    let salida: Vec<Evento> = []
+    let z = Zonas { local: local.clone(), leidas: Map.new() }
+    let todos = componentes(fuente)
+    let reemplazadas: Map<str, bool> = Map.new()
+    for c in todos {
+        if c.inicio is .Some(m) { cargar_zona(mut z, m.zona) }
+        if c.fin is .Some(m) { cargar_zona(mut z, m.zona) }
+        for m in c.excepto { cargar_zona(mut z, m.zona) }
+        if c.reemplaza is .Some(m) {
+            cargar_zona(mut z, m.zona)
+            reemplazadas.insert("${instante(z, m.pared, m.zona)} ${c.uid}", true)
+        }
+    }
+    cargar_zona(mut z, "UTC")
+    for c in todos {
+        let .Some(ini) = c.inicio.clone() else { continue }
+        if ini.solo_fecha || c.cancelado { continue }
+        let t0 = instante(z, ini.pared, ini.zona)
+        let dura = match c.fin { .Some(f) => std.num.max(instante(z, f.pared, f.zona) - t0, 0), .None => c.dura }
+        let r = regla(c.regla, ini.zona)
+        let serie = c.reemplaza.is_none() && (r.frecuencia == "DAILY" || r.frecuencia == "WEEKLY" || r.frecuencia == "MONTHLY")
+        let horas: Vec<i64> = if serie { repeticiones(z, ini, dura, r, lo, hi) } else if toca_ventana(t0, dura, lo, hi) { [t0] } else { [] }
+        for t in horas {
+            let quitada = c.excepto.any({ m => (if m.solo_fecha { instante(z, m.pared + (ini.pared % 86400 + 86400) % 86400, ini.zona) } else { instante(z, m.pared, m.zona) }) == t })
+            if quitada || (c.reemplaza.is_none() && reemplazadas.contains("$t ${c.uid}")) { continue }
+            salida.push(Evento { inicio: t, ..c.evento.clone() })
+        }
+    }
+    salida
+}

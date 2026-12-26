@@ -1,0 +1,87 @@
+namespace resumen
+
+/// Los espacios que también cortan línea o se ven como un espacio en Obsidian, además de los ASCII.
+priv fn es_espacio(c: u32) -> bool {
+    c <= 32 || c == 127 || c == 133 || c == 160 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+}
+
+/// Una sola línea, sin espacios repetidos: así nada de fuera añade casillas ni secciones a una nota.
+priv fn una_linea(s: str) -> str {
+    let salida = ""
+    let hueco = false
+    for c in s.chars() {
+        if es_espacio(c) {
+            hueco = true
+        } else {
+            if hueco && !salida.is_empty() { salida.push(" ") }
+            hueco = false
+            std.text.push_scalar(mut salida, c)
+        }
+    }
+    salida
+}
+
+priv fn largo(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+/// Los primeros `n` caracteres.
+priv fn recortar(s: str, n: u64) -> str {
+    let salida = ""
+    let i: u64 = 0
+    for c in s.chars() {
+        if i == n { return salida }
+        std.text.push_scalar(mut salida, c)
+        i += 1
+    }
+    salida
+}
+
+priv fn desde(s: str, i: u64) -> str { s[i..s.len()].clone() }
+
+priv fn sin_prefijo(s: str, prefijo: str) -> Option<str> {
+    if s.starts_with(prefijo) { .Some(desde(s, prefijo.len())) } else { .None }
+}
+
+/// Las dos partes de `s` alrededor del primer `corte`.
+priv fn partir(s: str, corte: str) -> Option<(str, str)> {
+    let i = s.find(corte) catch { NotFound { .. } => return .None }
+    .Some((s[0..i].clone(), desde(s, i + corte.len())))
+}
+
+priv fn nombre_archivo(s: str) -> str {
+    let limpio = ""
+    for c in s.chars() {
+        let malo = c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c == '#' || c == '^' || c == '[' || c == ']'
+        std.text.push_scalar(mut limpio, if malo { 32 } else { c })
+    }
+    let corto = recortar(una_linea(limpio), 90)
+    if corto.is_empty() { "Reunión" } else { corto }
+}
+
+priv fn wikilink(nombre: str) -> str { "[[${nombre_archivo(nombre)}]]" }
+
+priv fn dos(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn marca(ms: u64) -> str { "[${dos(ms / 60000)}:${dos(ms / 1000 % 60)}]" }
+
+/// Minutos enteros; el medio va al par, como en las notas ya escritas.
+priv fn minutos(ms: u64) -> u64 {
+    let m = ms / 60000
+    let resto = ms % 60000
+    if resto > 30000 || (resto == 30000 && m % 2 == 1) { m + 1 } else { m }
+}
+
+/// El nombre de la nota sin carpeta ni `.md`.
+priv fn tallo(ruta: str) -> str {
+    let i = std.text.rfind(ruta, "/") catch { NotFound { .. } => return sin_md(ruta) }
+    sin_md(desde(ruta, i + 1))
+}
+
+priv fn sin_md(s: str) -> str { std.text.strip_suffix(s, ".md") ?? s.clone() }
+
+priv fn carpeta_de(ruta: str) -> str { std.path.parent(ruta) ?? "/" }
+
+priv fn plural(n: u64, uno: str) -> str { if n == 1 { "$n $uno" } else { "$n ${uno}s" } }
