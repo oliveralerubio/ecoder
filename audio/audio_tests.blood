@@ -1,0 +1,81 @@
+namespace audio
+
+priv fn onda(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = []
+    // Ruido determinista más una rampa: bloques de tamaños distintos y bytes de todo tipo.
+    let x: u64 = 7
+    for i in 0..n {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let ruido = (x % 20000).to_f32() / 32768.0 - 0.3
+        v.push(if (i / 5000) % 2 == 0 { ruido } else { (i % 200).to_f32() / 400.0 })
+    }
+    v
+}
+
+priv fn iguales(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if std.f32.abs(a[i] - b[i]) > 0.00004 { return false } }
+    true
+}
+
+test "lo escrito se lee igual" {
+    provide { std.sys.MemFs } {
+        for n in [0u64, 1, 4096, 4097, 50_000] {
+            let v = onda(n)
+            escribir("/a$n.flac", v)?
+            assert iguales(leer("/a$n.flac")?, v)
+        }
+    }
+}
+
+test "un corte en cualquier byte conserva los bloques enteros" (seed: u64) {
+    provide { std.sys.MemFs } {
+        let v = onda(30_000)
+        escribir("/entero.flac", v)?
+        let d = std.sys.Fs.read("/entero.flac")?
+        let x: u64 = seed * 7919 + 1
+        for _ in 0..12 {
+            x = (x * 1103515245 + 12345) % 2147483648
+            let corte = x % (d.len() + 1)
+            std.sys.Fs.write("/c.flac", d.slice(0, corte))?
+            let n = recuperar("/c.flac")?
+            if n > 0 {
+                assert n % 4096 == 0 || n == 30_000
+                assert iguales(leer("/c.flac")?, v.view_of()[0..n])
+            }
+            // Nunca se pierde más que el bloque a medias.
+            assert corte < 9000 || n > 0
+        }
+    }
+}
+
+test "la basura del final se quita y recuperar dos veces da lo mismo" {
+    provide { std.sys.MemFs } {
+        let v = onda(4096 * 3)
+        escribir("/x.flac", v)?
+        let d = std.sys.Fs.read("/x.flac")?
+        for _ in 0..500 { d.push(0) }
+        std.sys.Fs.write("/x.flac", d)?
+        let n = recuperar("/x.flac")?
+        assert n >= 4096 * 2 && recuperar("/x.flac")? == n && leer("/x.flac")?.len() == n
+    }
+}
+
+test "recortar deja el bloque que contiene la muestra pedida" {
+    provide { std.sys.MemFs } {
+        escribir("/r.flac", onda(50_000))?
+        assert recuperar("/r.flac", 10_000)? == 4096 * 3
+        assert leer("/r.flac")?.len() == 4096 * 3
+    }
+}
+
+test "un archivo que no es una pista da un error, no un fallo" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/no.flac", "esto no es audio, pero tiene más de cuarenta y dos bytes de largo")?
+        assert (try leer("/no.flac")) is .Err(_)
+        assert (try recuperar("/no.flac")) is .Err(_)
+        std.sys.write_text("/vacio.flac", "")?
+        assert (try leer("/vacio.flac")) is .Err(_)
+        assert recuperar("/vacio.flac")? == 0
+    }
+}

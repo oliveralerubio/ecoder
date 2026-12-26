@@ -1,0 +1,146 @@
+namespace audio
+
+/// Dónde está cada bloque dentro de un FLAC de bloques fijos: el formato no guarda el largo de cada uno,
+/// así que el final de un bloque es el sitio donde empieza la cabecera del siguiente.
+priv fn crc8(d: [u8]) -> u8 {
+    let c: u32 = 0
+    for b in d {
+        c = c ^ b.to_u32()
+        for _ in 0..8 { c = if (c & 128) != 0 { ((c << 1) ^ 7) & 255 } else { c << 1 } }
+    }
+    c.to_u8()
+}
+
+/// Si en `i` empieza la cabecera del bloque `numero`.
+priv fn es_bloque(d: [u8], i: u64, numero: u64) -> bool {
+    if d.len() - i < 6 || d[i] != 0xff || d[i + 1] != 0xf8 { return false }
+    let primero = d[i + 4]
+    let extra = (255u8 ^ primero).leading_zeros().to_u64()
+    if extra == 1 || extra > 6 { return false }
+    let largo = if extra == 0 { 1u64 } else { extra }
+    let tam = d[i + 2] >> 4
+    let frec = d[i + 2] & 15
+    let cola = (if tam == 6 { 1u64 } else if tam == 7 { 2u64 } else { 0u64 }) + (if frec == 12 { 1u64 } else if frec > 12 { 2u64 } else { 0u64 })
+    let fin = i + 4 + largo + cola
+    if fin >= d.len() { return false }
+    let n = if extra == 0 { primero.to_u64() } else { primero.to_u64() & ((1u64 << (7 - extra)) - 1) }
+    for k in 1..largo { n = (n << 6) | (d[i + 4 + k].to_u64() & 63) }
+    n == numero && crc8(d[i..fin]) == d[fin]
+}
+
+priv fn buscar_bloque(d: [u8], desde: u64, hasta: u64, numero: u64) -> Option<u64> {
+    for i in desde..hasta {
+        if d[i] == 0xff && es_bloque(d, i, numero) { return .Some(i) }
+    }
+    .None
+}
+
+/// El primer byte tras la cabecera y sus metadatos, o el largo del archivo si está cortada.
+priv fn fin_cabecera(d: [u8]) -> u64 {
+    let i: u64 = 4
+    loop {
+        if i + 4 > d.len() { return d.len() }
+        let ultimo = (d[i] & 128) != 0
+        i += 4 + ((d[i + 1].to_u64() << 16) | (d[i + 2].to_u64() << 8) | d[i + 3].to_u64())
+        if i > d.len() { return d.len() }
+        if ultimo { return i }
+    }
+}
+
+priv struct Recorrido {
+    decodificador: flac.Decoder
+    /// Dónde empieza el siguiente bloque.
+    pos: u64
+    numero: u64 = 0
+    muestras: u64 = 0
+    pcm: Vec<u8>
+}
+
+priv fn Recorrido.abrir(d: [u8]) -> Recorrido fails { flac.Error } {
+    let pos = fin_cabecera(d)
+    let decodificador = flac.Decoder.from_stream_header(d[0..pos])?
+    let f = decodificador.info().format
+    if f.sample_rate != 16_000 || f.channels != 1 || f.bits_per_sample != 16 { fail .Unsupported }
+    Recorrido { decodificador: move decodificador, pos, pcm: [] }
+}
+
+/// Deja en `pcm` el siguiente bloque. Falso al acabar el archivo o si lo que sigue no es un bloque entero y sano.
+priv fn Recorrido.avanza(mut r: Recorrido, d: [u8]) -> bool {
+    if r.pos >= d.len() || !es_bloque(d, r.pos, r.numero) { return false }
+    let limite = std.num.min<u64>(d.len(), r.pos + r.decodificador.max_frame_bytes() + 64)
+    let desde = r.pos + 6
+    loop {
+        // Unos bytes de audio pueden parecer una cabecera: solo vale el corte cuya suma de comprobación cuadra.
+        let fin = if desde < limite { buscar_bloque(d, desde, limite, r.numero + 1) ?? limite } else { limite }
+        if (try r.decodificador.decode_frame_into(d[r.pos..fin], mut r.pcm)) is .Ok(info) {
+            r.pos = fin
+            r.numero += 1
+            r.muestras += info.samples_per_channel
+            return true
+        }
+        if fin == limite { return false }
+        desde = fin + 1
+    }
+}
+
+priv fn mapa(ruta: str) -> std.ReadMap needs { std.sys.Fs } fails { ErrorAudio } {
+    try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(ruta))? } catch { e => fail io(e) }
+}
+
+/// Las muestras de una pista, de -1 a 1. Decodifica por bloques: dos horas ocupan solo su `Vec<f32>`.
+pub fn leer(ruta: str) -> Vec<f32> needs { std.sys.Fs } fails { ErrorAudio } {
+    let m = mapa(ruta)?
+    let r = try leer_bytes(m.view_of())
+    let _ = try m.close()
+    match move r { .Ok(v) => move v, .Err(e) => fail motivo(ruta, e) }
+}
+
+priv fn leer_bytes(d: [u8]) -> Vec<f32> fails { flac.Error } {
+    let r = Recorrido.abrir(d)?
+    let total = r.decodificador.info().samples_per_channel
+    // El total lo dice el archivo: se acota por si miente.
+    let salida: Vec<f32> = Vec.with_capacity(std.num.min<u64>(total, d.len() * 512))
+    while r.avanza(d) {
+        for i in 0..r.pcm.len() / 2 {
+            salida.push(std.bytes.load_u16_le(r.pcm, i * 2).to_i16().to_f32() / 32768.0)
+        }
+    }
+    if r.pos < d.len() { fail .ChecksumMismatch }
+    if total != 0 && total != r.muestras { fail .Truncated }
+    salida
+}
+
+/// Deja una pista cortada en su último bloque válido y pone la duración en la cabecera. Con `maximo`
+/// también quita lo que siga al bloque que contiene esa muestra. Devuelve cuántas muestras quedan; con 0 no hay nada que leer.
+pub fn recuperar(ruta: str, maximo: u64 = std.u64.MAX) -> u64 needs { std.sys.Fs } fails { ErrorAudio } {
+    let m = mapa(ruta)?
+    let r = try validar(m.view_of(), maximo)
+    let _ = try m.close()
+    let (fin, muestras, cabecera) = match r {
+        .Ok(v) => v
+        .Err(e) => if e == .Truncated { return 0 } else { fail motivo(ruta, e) }
+    }
+    if muestras == 0 { return 0 }
+    let fd = try { std.sys.Fs.open(ruta, .ReadWrite)? } catch { e => fail io(e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.Fs.truncate(fd, fin)?
+        let _ = std.sys.Fs.write_at(fd, 0, cabecera)?
+        std.sys.Fs.sync(fd, .Ordered)?
+    } catch { e => fail io(e) }
+    muestras
+}
+
+priv fn validar(d: [u8], maximo: u64) -> (u64, u64, [u8; 42]) fails { flac.Error } {
+    if d.len() < LARGO_CABECERA { fail .Truncated }
+    let r = Recorrido.abrir(d)?
+    while r.muestras < maximo && r.avanza(d) {}
+    let c: [u8; 42] = [0; 42]
+    for i in 0..LARGO_CABECERA { c[i] = d[i] }
+    // RFC 9639 §8.2: 36 bits de total y, a cero, tamaños de bloque y MD5 desconocidos.
+    for i in 12..18 { c[i] = 0 }
+    for i in 26..42 { c[i] = 0 }
+    c[21] = (c[21] & 0xf0) | ((r.muestras >> 32) & 15).to_u8()
+    for i in 0..4 { c[22 + i] = ((r.muestras >> (24 - i * 8)) & 255).to_u8() }
+    (r.pos, r.muestras, c)
+}

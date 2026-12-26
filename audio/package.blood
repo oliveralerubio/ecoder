@@ -1,0 +1,7 @@
+/// Las pistas de una reunión: FLAC mono de 16 kHz que se escribe en vivo, se recupera tras un corte y se lee.
+Package {
+    name: "audio"
+    caps: [.Fs]
+    test_caps: [.Fs, .Process, .Env, .Clock]
+    deps: [Dep { name: "flac", source: .Blood }]
+}

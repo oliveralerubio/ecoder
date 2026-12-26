@@ -1,0 +1,44 @@
+namespace audio
+
+priv fn ffmpeg(args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("ffmpeg")
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.Process.run(c)?.stderr
+}
+
+@tag("real")
+test "ffmpeg lee lo que escribimos, entero o cortado, y leemos lo suyo" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("oido-audio")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let v = onda(200_000)
+        let ruta = t.join("a.flac")?
+        escribir(ruta, v)?
+        // `-xerror`: cualquier defecto, también en el MD5, es un fallo.
+        let _ = ffmpeg(["-v", "error", "-xerror", "-i", ruta.clone(), "-f", "s16le", t.join("a.pcm")?])?
+        assert std.sys.Fs.read(t.join("a.pcm")?)?.len() == 400_000
+        let d = std.sys.Fs.read(ruta)?
+        let cortado = t.join("c.flac")?
+        std.sys.Fs.write(cortado, d.slice(0, d.len() / 2))?
+        let n = recuperar(cortado)?
+        let _ = ffmpeg(["-v", "error", "-xerror", "-i", cortado.clone(), "-f", "s16le", t.join("c.pcm")?])?
+        assert n > 0 && std.sys.Fs.read(t.join("c.pcm")?)?.len() == n * 2
+        let suyo = t.join("f.flac")?
+        let _ = ffmpeg(["-v", "error", "-i", ruta.clone(), "-c:a", "flac", suyo.clone()])?
+        assert iguales(leer(suyo)?, v)
+    }
+}
+
+@tag("real")
+test "dos horas se leen en segundos" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("oido-audio")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let ruta = t.join("largo.flac")?
+        let _ = ffmpeg(["-v", "error", "-f", "lavfi", "-i", "anoisesrc=r=16000:a=0.05:d=7200", "-c:a", "flac", "-sample_fmt", "s16", ruta.clone()])?
+        let antes = std.sys.Clock.now()
+        let v = leer(ruta)?
+        let ms = (std.sys.Clock.now() - antes) / 1_000_000
+        assert v.len() == 115_200_000 && ms < 10_000
+    }
+}

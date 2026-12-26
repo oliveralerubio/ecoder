@@ -1,0 +1,140 @@
+namespace audio
+
+@derive(Show)
+pub struct ErrorAudio { causa: str }
+
+pub const MUESTRAS_POR_SEGUNDO: u64 = 16_000
+
+/// Muestras de un bloque FLAC: 256 ms. Un corte pierde como mucho uno por pista.
+pub const MUESTRAS_BLOQUE: u64 = 4096
+priv const BYTES_BLOQUE: u64 = 8192
+priv const LARGO_CABECERA: u64 = 42
+
+priv fn io(e: std.sys.IoError) -> ErrorAudio { ErrorAudio { causa: "${e.path}: ${std.sys.IoKind.message(e.kind)}" } }
+
+priv fn motivo(ruta: str, e: flac.Error) -> ErrorAudio {
+    ErrorAudio { causa: "$ruta: ${match e {
+        .Truncated => "está cortado"
+        .Malformed => "no es un FLAC válido"
+        .ChecksumMismatch => "está dañado"
+        .Unsupported => "no es mono de 16 kHz y 16 bits"
+        .OutputTooLarge => "es demasiado largo"
+        .InvalidInput => "no se pudo codificar"
+    }}" }
+}
+
+/// Un FLAC que crece mientras se graba. Cada bloque completo va al archivo en cuanto se llena, así que
+/// lo escrito se puede leer aunque el proceso muera. Se termina con `cerrar`.
+pub linear struct Escritor {
+    priv fd: std.os.Fd
+    priv ruta: str
+    priv codificador: flac.Encoder
+    priv pendiente: std.bytes.Bytes
+    priv paquete: Vec<u8>
+}
+
+/// Crea `ruta`. Si ya existe, falla: nunca pisa una grabación.
+pub fn Escritor.crear(ruta: str) -> Escritor needs { std.sys.Fs } fails { ErrorAudio } {
+    let codificador = try {
+        flac.Encoder.new(flac.Format { sample_rate: 16_000, channels: 1, bits_per_sample: 16 })?
+    } catch { e => fail motivo(ruta, e) }
+    let cabecera = codificador.stream_header()
+    let fd = try { std.sys.Fs.open(ruta, .CreateNew)? } catch { e => fail io(e) }
+    try { std.sys.Fs.write_all(fd, cabecera)? } catch { e => {
+        std.sys.Fs.close_quiet(move fd)
+        fail io(e)
+    } }
+    Escritor {
+        fd: move fd
+        ruta: ruta.clone()
+        codificador: move codificador
+        pendiente: std.bytes.Bytes.with_capacity(BYTES_BLOQUE)
+        paquete: []
+    }
+}
+
+priv fn bloque(mut e: Escritor, pcm: [u8]) needs { std.sys.Fs } fails { ErrorAudio } {
+    try {
+        let _ = e.codificador.encode_frame_into(pcm, mut e.paquete)?
+        std.sys.Fs.write_all(e.fd, e.paquete)?
+    } catch {
+        std.sys.IoError { path: _, kind } => fail ErrorAudio { causa: "${e.ruta}: ${std.sys.IoKind.message(kind)}" }
+        flac.Error.Truncated | flac.Error.Malformed | flac.Error.ChecksumMismatch | flac.Error.Unsupported | flac.Error.OutputTooLarge | flac.Error.InvalidInput => fail motivo(e.ruta, .InvalidInput)
+    }
+}
+
+/// Añade muestras S16 little-endian. Un byte suelto al final se ignora.
+pub fn Escritor.escribir(mut e: Escritor, pcm: [u8]) needs { std.sys.Fs } fails { ErrorAudio } {
+    let hasta = pcm.len() / 2 * 2
+    let i: u64 = 0
+    while i < hasta {
+        let n = std.num.min<u64>(BYTES_BLOQUE - e.pendiente.len(), hasta - i)
+        e.pendiente.push_bytes(pcm[i..i + n])
+        i += n
+        if e.pendiente.len() == BYTES_BLOQUE {
+            let lleno = std.mem.replace(mut e.pendiente, std.bytes.Bytes.new())
+            bloque(mut e, lleno)?
+            lleno.clear()
+            e.pendiente = move lleno
+        }
+    }
+}
+
+/// Añade `muestras` de silencio.
+pub fn Escritor.silencio(mut e: Escritor, muestras: u64) needs { std.sys.Fs } fails { ErrorAudio } {
+    let ceros: [u8; 1024] = [0; 1024]
+    let faltan = muestras * 2
+    while faltan > 0 {
+        let n = std.num.min<u64>(faltan, 1024)
+        e.escribir(ceros[0..n])?
+        faltan -= n
+    }
+}
+
+/// Lleva al disco lo ya escrito, para que un corte de luz tampoco lo pierda.
+pub fn Escritor.asegurar(e: Escritor) needs { std.sys.Fs } fails { ErrorAudio } {
+    try { std.sys.Fs.sync(e.fd, .Ordered)? } catch { x => fail io(x) }
+}
+
+/// Escribe el último bloque y la duración en la cabecera. Devuelve cuántas muestras tiene la pista.
+pub fn Escritor.cerrar(move e: Escritor) -> u64 needs { std.sys.Fs } fails { ErrorAudio } {
+    let r = try terminar(mut e)
+    let Escritor { fd, ruta: _, codificador, pendiente: _, paquete: _ } = move e
+    let total = codificador.info().samples_per_channel
+    std.sys.Fs.close_quiet(move fd)
+    if r is .Err(x) { fail ErrorAudio { causa: x.causa.clone() } }
+    total
+}
+
+priv fn terminar(mut e: Escritor) needs { std.sys.Fs } fails { ErrorAudio } {
+    if !e.pendiente.is_empty() {
+        let resto = std.mem.replace(mut e.pendiente, std.bytes.Bytes.new())
+        bloque(mut e, resto)?
+    }
+    let cabecera = e.codificador.stream_header()
+    try {
+        let _ = std.sys.Fs.write_at(e.fd, 0, cabecera)?
+        std.sys.Fs.sync(e.fd, .Ordered)?
+    } catch { x => fail io(x) }
+}
+
+/// Escribe un FLAC entero desde muestras de -1 a 1.
+pub fn escribir(ruta: str, muestras: [f32]) needs { std.sys.Fs } fails { ErrorAudio } {
+    let e = Escritor.crear(ruta)?
+    let r = try volcar(mut e, muestras)
+    let c = try e.cerrar()
+    if r is .Err(x) { fail ErrorAudio { causa: x.causa.clone() } }
+    if c is .Err(x) { fail ErrorAudio { causa: x.causa.clone() } }
+}
+
+priv fn volcar(mut e: Escritor, muestras: [f32]) needs { std.sys.Fs } fails { ErrorAudio } {
+    let pcm = std.bytes.Bytes.with_capacity(BYTES_BLOQUE)
+    for m in muestras {
+        pcm.push_u16_le((m * 32768.0).round().clamp(-32768.0, 32767.0).to_i16().to_u16())
+        if pcm.len() == BYTES_BLOQUE {
+            e.escribir(pcm)?
+            pcm.clear()
+        }
+    }
+    e.escribir(pcm)?
+}

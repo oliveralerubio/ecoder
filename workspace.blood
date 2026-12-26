@@ -1,4 +1,4 @@
 Workspace {
-    members: ["nucleo"]
+    members: ["nucleo", "audio", "grabadora"]
     toolchain: "0.0.23"
 }
