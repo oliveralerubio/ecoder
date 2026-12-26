@@ -5,6 +5,35 @@ Graba, transcribe y resume tus reuniones en segundo plano. Sin ventana, solo Lin
 Detecta la llamada, graba solo, y al terminar deja en Obsidian la transcripción con el nombre de cada persona y el resumen. Se inspira en [Meetily](https://github.com/Zackriya-Solutions/meetily), pero no copia su código.
 
 
+## Usarlo
+
+```sh
+./instalar.sh          # compila, instala y arranca el servicio; repetirlo actualiza
+oido panel             # la ventana
+oido ayuda             # todos los comandos
+```
+
+Necesita Linux con PipeWire, una GPU con Vulkan (con la CPU también va, más lento), `curl`, `ffmpeg`, `libnotify`, `clang`, `bubblewrap` y `jq`. La configuración va en `~/.config/oido/config.toml`, y los trabajos para clasificar y resumir, en `~/.config/oido/trabajos/`.
+
+## Medido
+
+En un Core Ultra 5 225F con RTX 5070, el 2026-12-25:
+
+| | oido | Meetily 0.4.1 |
+|---|---|---|
+| Esperando | 0,002 % de un núcleo, 4 MB | 0,07 %, 359 MB |
+| Grabando | 0,14 %, 4 MB | 167 %, 1.757 MB |
+
+Las dos se midieron grabando en un servidor de sonido aislado, en momentos distintos. Meetily transcribe en vivo y oido al terminar: 52 minutos de reunión tardan 33 segundos, con 3 GB de GPU que se liberan al acabar.
+
+## Probar
+
+```sh
+./construir prueba                    # lógica
+panel/construir test panel            # ventana, sin abrirla (con blood en el PATH)
+pruebas/e2e.sh                        # llamada falsa completa: graba, transcribe, reconoce, avisa y se recupera de un corte
+```
+
 ## Specs
 
 | Spec | Qué define |

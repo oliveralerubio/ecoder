@@ -2,11 +2,7 @@
 
 ## Punto de partida
 
-Hoy lo hace `reunion-recap`, un script de Python que ya clasifica la reunión, saca decisiones y tareas y escribe la nota. Funciona, así que se conserva hasta que la versión en Blood dé el mismo resultado.
-
-**Puente (entregas 2 a 4):** `oido` deja además una copia con el formato que ese script ya lee, con el nombre de la persona delante de cada frase. También la recibe la copia al servidor que existe hoy.
-
-**Final (entrega 5):** `oido-motor` hace el resumen en Blood y se retira el script.
+Sustituye a un script de Python con el mismo formato de notas. Con `copia` en `[resumen]`, `oido` deja además cada transcripción en el formato de Meetily, para lo que ya lea esas carpetas.
 
 ## Qué se porta
 

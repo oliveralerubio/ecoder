@@ -1,5 +1,7 @@
 # 06 · Plan
 
+**Estado (2026-12-25):** entregas 1 a 5 hechas. La 6 está a medias: `oido` ya es el que graba y Meetily sigue instalado, sin automatización, hasta pasar una semana de reuniones reales.
+
 Cada entrega sirve por sí sola y se comprueba antes de empezar la siguiente. Meetily sigue instalado hasta el final.
 
 | # | Entrega | Incluye | Al terminar |
@@ -30,8 +32,8 @@ La entrega 6 exige una semana de reuniones reales sin perder ninguna. Las grabac
 | Procesar al final | Una sola carga del modelo y mejor separación de voces |
 | Grabar solo, con Descartar | Olvidarse de pulsar pierde la reunión; descartar es un clic |
 
-## Por confirmar durante la obra
+## Falta comprobar
 
-- Umbrales de voz (entrega 3).
-- Nombre exacto del campo de tiempos en la API de Cohere (entrega 4).
-- Precisión de Cohere en español frente a Whisper con más de una reunión (entrega 2).
+- Las APIs de pago de voz con una petición real: solo se han probado contra un servidor falso.
+- Una hora seguida de grabación y suspender el equipo a mitad. Lo más largo medido son 16 minutos, sin separarse las pistas.
+- Umbrales de voz con 10 reuniones marcadas a mano.

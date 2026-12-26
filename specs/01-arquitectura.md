@@ -55,7 +55,8 @@ Separarlos da tres cosas: el servicio no carga las bibliotecas de GPU, al termin
     mic.flac              tu micrófono, 16 kHz mono
     sistema.flac          lo que suena de la llamada, 16 kHz mono
     transcripcion.json    palabras con tiempo y persona
-    resumen.json
+    resumen.json          lo que devolvió el modelo, para rehacer la nota sin repetirlo
+    resultado.json        título, nota y preguntas que enseñan el servicio y el panel
   modelos/<modelo>/<archivo>.gguf
   voces/voces.json        0600
 $XDG_RUNTIME_DIR/oido.sock  0600, una orden por línea
@@ -104,7 +105,7 @@ vocabulario = []
 yo = "Yo"
 
 [resumen]
-motor = "ninguno"        # "recap" usa el script actual; o el nombre de un [proveedor.*]
+motor = "ninguno"        # o el nombre de un [proveedor.*]
 ```
 
 Una clave o un valor desconocido es un error que dice la línea, no algo que se ignore.

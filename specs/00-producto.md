@@ -41,6 +41,8 @@ oido importar ARCHIVO         procesa un audio externo
 oido procesar ID [--modelo M] repite la transcripción de una reunión
 oido resumir ID                repite solo el resumen
 oido asignar ID PARTE TRABAJO pone el trabajo de una reunión
+oido resumir ID               repite solo el resumen
+oido asignar ID PARTE TRABAJO pone el trabajo de una reunión
 oido modelos [listar|descargar|usar|borrar] [M]
 oido voces [listar|nombrar|unir|borrar]
 oido panel                    abre la ventana
