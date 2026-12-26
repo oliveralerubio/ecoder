@@ -87,7 +87,17 @@ pub fn Ficha.de(r: nucleo.Reunion, ahora_ms: u64) -> Ficha needs { std.sys.Clock
 pub fn leer_fichas(rutas: nucleo.Rutas, ahora_ms: u64) -> Vec<Ficha> needs { std.sys.Fs, std.sys.Clock } fails { nucleo.ErrorDisco } {
     let todas = nucleo.listar(rutas)?
     todas.sort_by { a, b => b.inicio_ms.cmp(a.inicio_ms) }
-    [Ficha.de(r, ahora_ms) for r in todas]
+    let salida: Vec<Ficha> = []
+    for r in todas {
+        let f = Ficha.de(r, ahora_ms)
+        // El título del resumen dice más que «Google Meet».
+        if r.estado == "resumida" {
+            let titulo = nucleo.Terminada.leer(rutas, r.id).titulo
+            if !titulo.trim().is_empty() { f.titulo = titulo }
+        }
+        salida.push(f)
+    }
+    salida
 }
 
 /// Cambia cuando cambia algún archivo de alguna reunión: todos se escriben aparte y se renombran,
