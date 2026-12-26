@@ -1,0 +1,255 @@
+namespace personas
+
+/// Palabras seguidas de 300 ms desde `desde`.
+priv fn dichas(desde: u64, texto: str) -> Vec<nucleo.Palabra> {
+    let salida: Vec<nucleo.Palabra> = []
+    let t = desde
+    for p in texto.split(" ") {
+        salida.push(nucleo.Palabra { inicio_ms: t, fin_ms: t + 300, texto: p.clone() })
+        t += 300
+    }
+    salida
+}
+
+priv fn en_texto(palabras: Vec<nucleo.Palabra>) -> str {
+    let t: Vec<str> = []
+    for p in palabras { t.push(p.texto.clone()) }
+    std.text.join(t, " ")
+}
+
+priv fn turno(h: u32, a: u64, b: u64) -> nucleo.Turno { nucleo.Turno { hablante: h, inicio_ms: a, fin_ms: b } }
+
+test "el eco se quita aunque se oiga peor y un poco tarde" {
+    let sistema = dichas(1_000, "Hola a todos, ¿empezamos con el informe de ventas?")
+    let mic = dichas(1_200, "hola a todos empezamos con el informe de rentas")
+    for p in dichas(5_000, "Sí, lo tengo abierto.") { mic.push(p.clone()) }
+    assert en_texto(quitar_eco(mic, sistema)) == "Sí, lo tengo abierto."
+}
+
+test "lo que uno dice a la vez que otro se conserva" {
+    let sistema = dichas(0, "si el cliente lo pide lo cambiamos y ya está")
+    let mic = dichas(300, "Sí. Perdona, yo creo que el plazo no da")
+    assert quitar_eco(mic, sistema) == mic
+    // Eco y voz propia pegados en la misma frase.
+    let junto = dichas(0, "si el cliente lo pide lo cambiamos y ya espera un momento por favor")
+    assert en_texto(quitar_eco(junto, sistema)) == "espera un momento por favor"
+}
+
+test "la misma frase en otro momento no es eco" {
+    let mic = dichas(20_000, "vale lo miramos mañana")
+    assert quitar_eco(mic, dichas(0, "vale lo miramos mañana")) == mic
+}
+
+test "el eco también se ve cuando el motor da frases enteras" {
+    let mic: Vec<nucleo.Palabra> = [nucleo.Palabra { inicio_ms: 100, fin_ms: 3_000, texto: "vamos a revisar el plan" }]
+    let sistema: Vec<nucleo.Palabra> = [nucleo.Palabra { inicio_ms: 0, fin_ms: 2_900, texto: "Vamos a revisar el plan." }]
+    assert quitar_eco(mic, sistema).is_empty()
+}
+
+test "cada palabra va a quien hablaba en su punto medio" {
+    let turnos: Vec<nucleo.Turno> = [turno(1, 0, 1_000), turno(2, 2_000, 5_000), turno(1, 4_000, 8_000)]
+    let palabras: Vec<nucleo.Palabra> = [
+        nucleo.Palabra { inicio_ms: 900, fin_ms: 1_000, texto: "a" }
+        nucleo.Palabra { inicio_ms: 1_200, fin_ms: 1_400, texto: "cerca" }
+        nucleo.Palabra { inicio_ms: 1_700, fin_ms: 1_800, texto: "cerca" }
+        nucleo.Palabra { inicio_ms: 4_400, fin_ms: 4_600, texto: "dos" }
+        nucleo.Palabra { inicio_ms: 6_000, fin_ms: 5_000, texto: "alreves" }
+        nucleo.Palabra { inicio_ms: 9_000, fin_ms: 9_100, texto: "nadie" }
+    ]
+    assert asignar(palabras, turnos) == [1, 1, 2, 2, 1, 0]
+    assert asignar(palabras, []) == [0, 0, 0, 0, 0, 0]
+}
+
+test "los tramos salen en orden entre las dos pistas" {
+    let mic = Reparto { palabras: dichas(700, "sí claro"), personas: ["yo", "yo"] }
+    let s = dichas(0, "hola qué tal")
+    for p in dichas(5_000, "bien gracias") { s.push(p.clone()) }
+    let sistema = Reparto { palabras: s, personas: ["p1", "p1", "p1", "p1", "p2"] }
+    let t = tramos([mic, sistema])
+    let visto: Vec<str> = []
+    for x in t { visto.push("${x.persona}:${x.texto}") }
+    assert visto == ["p1:hola qué tal", "yo:sí claro", "p1:bien", "p2:gracias"]
+    assert t[0].fin_ms == 900 && t[0].palabras.len() == 3
+}
+
+test "propiedad: ninguna palabra se pierde salvo por eco y el orden se mantiene" (seed: u64, mut t: std.Tape) {
+    let vocablos = ["uno", "dos.", "tres", "cuatro", "Cinco"]
+    let mic: Vec<nucleo.Palabra> = []
+    let sis: Vec<nucleo.Palabra> = []
+    let a: u64 = 0
+    let b: u64 = 0
+    for _ in 0..t.pick(40) {
+        a += t.pick(1_200)
+        mic.push(nucleo.Palabra { inicio_ms: a, fin_ms: a + t.pick(400), texto: vocablos[t.pick(5)].clone() })
+        b += t.pick(1_200)
+        sis.push(nucleo.Palabra { inicio_ms: b, fin_ms: b + t.pick(400), texto: vocablos[t.pick(5)].clone() })
+    }
+    // Lo que queda es una subsecuencia de lo que había, y sin sistema queda todo.
+    let queda = quitar_eco(mic, sis)
+    let k: u64 = 0
+    for p in mic { if k < queda.len() && p == queda[k] { k += 1 } }
+    assert k == queda.len()
+    assert quitar_eco(mic, []) == mic
+    let turnos: Vec<nucleo.Turno> = []
+    for i in 0..t.pick(8) {
+        let c = t.pick(40_000)
+        turnos.push(turno((i % 3).to_u32() + 1, c, c + t.pick(9_000)))
+    }
+    let de_quien = asignar(sis, turnos)
+    assert de_quien.len() == sis.len()
+    let ids: Vec<str> = []
+    for h in de_quien { ids.push("p$h") }
+    let yo: Vec<str> = Vec.filled(queda.len(), "yo")
+    let todo = tramos([Reparto { palabras: queda.clone(), personas: yo }, Reparto { palabras: sis.clone(), personas: ids }])
+    let del_mic: Vec<nucleo.Palabra> = []
+    let del_sis: Vec<nucleo.Palabra> = []
+    for i in 0..todo.len() {
+        assert i == 0 || todo[i - 1].inicio_ms <= todo[i].inicio_ms
+        for p in todo[i].palabras { if todo[i].persona == "yo" { del_mic.push(p.clone()) } else { del_sis.push(p.clone()) } }
+    }
+    assert del_mic == queda && del_sis == sis
+}
+
+test "trozos limpios: sin solape, de 1,5 s o más, entre 8 y 60 s" {
+    let l = limpios([turno(1, 0, 10_000), turno(2, 4_000, 5_000), turno(1, 20_000, 21_000), turno(2, 30_000, 35_000), turno(3, 40_000, 140_000)])
+    assert l == [turno(1, 0, 4_000), turno(1, 5_000, 10_000), turno(3, 40_000, 100_000)]
+    assert limpios([]).is_empty()
+}
+
+priv fn voz(id: str, nombre: str, h: Vec<f32>) -> nucleo.Voz { nucleo.Voz { id: id.clone(), nombre: nombre.clone(), huellas: [h.clone()], modelo: "m" } }
+
+/// Una huella con parecido `c` a [1, 0, 0].
+priv fn a_parecido(c: f32) -> Vec<f32> { [c, (1.0 - c * c).sqrt(), 0.0] }
+
+test "se pone el nombre, se duda o es alguien nuevo según el parecido" {
+    let v = nucleo.Voces { voces: [voz("a", "Ana", [1.0, 0.0, 0.0])] }
+    let casos: Vec<f32> = [0.75, 0.6, 0.4]
+    let esperado: Vec<Certeza> = [.Segura, .Dudosa, .Nueva]
+    for i in 0..3 {
+        let r = reconocer([Oida { hablante: 1, huella: a_parecido(casos[i]) }], "m", v, .{})
+        assert r[0].certeza == esperado[i]
+        assert r[0].nombre == (if i < 2 { "Ana" } else { "" })
+        assert r[0].voz == (if i == 0 { "a" } else { "" })
+    }
+    // Otro modelo no se compara, y una huella rota no atrapa.
+    assert reconocer([Oida { hablante: 1, huella: [1.0, 0.0, 0.0] }], "otro", v, .{})[0].certeza == .Nueva
+    assert reconocer([Oida { hablante: 1, huella: [0.0, 0.0] }], "m", v, .{})[0].certeza == .Nueva
+}
+
+test "dos muy parecidas dan duda, salvo que sean la misma persona" {
+    let o: Vec<Oida> = [Oida { hablante: 1, huella: a_parecido(0.9) }]
+    let v = nucleo.Voces { voces: [voz("a", "Ana", [1.0, 0.0, 0.0]), voz("b", "Bea", a_parecido(0.95))] }
+    assert reconocer(o, "m", v, .{})[0].certeza == .Dudosa
+    v.voces[1].nombre = "Ana"
+    assert reconocer(o, "m", v, .{})[0].certeza == .Segura
+}
+
+test "en una reunión nadie repite nombre: se lo queda el más parecido" {
+    let v = nucleo.Voces { voces: [voz("a", "Ana", [1.0, 0.0, 0.0])] }
+    let r = reconocer([Oida { hablante: 1, huella: a_parecido(0.8) }, Oida { hablante: 2, huella: a_parecido(0.95) }], "m", v, .{})
+    assert r[1].nombre == "Ana" && r[1].certeza == .Segura
+    assert r[0].nombre == "" && r[0].certeza == .Nueva
+}
+
+test "una voz nueva se guarda sin nombre y se reconoce la próxima vez" {
+    let v = nucleo.Voces { voces: [] }
+    let o = Oida { hablante: 1, huella: [2.0, 0.0, 0.0] }
+    let r = reconocer([o.clone()], "m", v, .{})
+    let id = anotar(mut v, o, r[0], "m", .{})
+    assert v.voces.len() == 1 && v.voces[0].nombre == "" && v.voces[0].huellas[0] == [1.0, 0.0, 0.0]
+    let otra = Oida { hablante: 4, huella: a_parecido(0.9) }
+    let r2 = reconocer([otra.clone()], "m", v, .{})
+    assert r2[0].voz == id && r2[0].certeza == .Nueva
+    assert anotar(mut v, otra, r2[0], "m", .{}) == id
+    assert v.voces.len() == 1 && v.voces[0].huellas.len() == 2
+    // Entre 0,70 y 0,80 se reconoce, pero no se aprende.
+    let floja = Oida { hablante: 1, huella: [0.75, 0.0, 0.6614] }
+    let r3 = reconocer([floja.clone()], "m", v, .{})
+    assert r3[0].voz == id && anotar(mut v, floja, r3[0], "m", .{}) == id
+    assert v.voces[0].huellas.len() == 2
+}
+
+test "un perfil no pasa de cinco huellas" {
+    let v = nucleo.Voces { voces: [] }
+    for i in 0..9 { let _ = aprender(mut v, "Yo", a_parecido(0.1 * i.to_f32()), "m") }
+    assert v.voces.len() == 1 && v.voces[0].huellas.len() == 5
+}
+
+priv fn reunion_de_prueba(r: nucleo.Rutas, id: str, personas: Vec<nucleo.Persona>, tramos: Vec<nucleo.Tramo>) needs { std.sys.Fs } fails { nucleo.ErrorDisco } {
+    nucleo.carpeta_privada(r.reunion(id))?
+    nucleo.Reunion { id: id.clone(), estado: "transcrita", inicio_ms: 1 }.guardar(r)?
+    nucleo.Transcripcion { motor: "local", modelo: "x", personas: personas.clone(), tramos: tramos.clone() }.guardar(r, id)?
+}
+
+priv fn frase_de(persona: str, a: u64, b: u64, texto: str) -> nucleo.Tramo {
+    nucleo.Tramo { persona: persona.clone(), inicio_ms: a, fin_ms: b, texto: texto.clone(), palabras: [] }
+}
+
+test "nombrar, unir y borrar corrigen las transcripciones" {
+    provide { std.sys.MemFs } {
+        let r = nucleo.Rutas { datos: "/d", config: "/c", ejecucion: "/x" }
+        modificar(r) { mut v => v.voces = [voz("a", "", [1.0, 0.0]), voz("b", "Bea", [0.0, 1.0])] }?
+        reunion_de_prueba(r, "r1", [
+            nucleo.Persona { id: "p1", nombre: "Persona 1", voz: "a" }
+            nucleo.Persona { id: "p2", nombre: "Bea", voz: "b" }
+        ], [frase_de("p1", 0, 5, "hola"), frase_de("p2", 5, 9, "adiós")])?
+        reunion_de_prueba(r, "r2", [nucleo.Persona { id: "p1", nombre: "Ana", voz: "a", dudosa: true }], [])?
+        reunion_de_prueba(r, "r3", [], [])?
+        nucleo.guardar("${r.reunion("r3")}/transcripcion.json", "{roto")?
+        assert nombrar(r, "a", " Ana ")? == ["r1", "r2"]
+        assert nombrar(r, "a", "Ana")?.is_empty()
+        let p = nucleo.Transcripcion.leer(r, "r2")?.personas[0].clone()
+        assert p.nombre == "Ana" && !p.dudosa
+        assert unir(r, "a", "b")? == ["r1"]
+        let t = nucleo.Transcripcion.leer(r, "r1")?
+        assert t.personas.len() == 1 && t.tramos[1].persona == "p1" && t.personas[0].nombre == "Ana"
+        assert cargar(r)?.voces.len() == 1 && cargar(r)?.voces[0].huellas.len() == 2
+        assert borrar(r, "a")? == ["r1", "r2"]
+        assert cargar(r)?.voces.is_empty()
+        let q = nucleo.Transcripcion.leer(r, "r1")?.personas[0].clone()
+        assert q.nombre == "Ana" && q.voz == ""
+        assert (try nombrar(r, "a", "Eva")).is_err() && (try nombrar(r, "a", "  ")).is_err()
+    }
+}
+
+test "un voces.json dañado no se pisa" {
+    provide { std.sys.MemFs } {
+        let r = nucleo.Rutas { datos: "/d", config: "/c", ejecucion: "/x" }
+        nucleo.carpeta_privada("/d/voces")?
+        nucleo.guardar(r.voces(), "{roto")?
+        assert (try modificar(r) { mut v => v.voces.clear() }).is_err()
+        assert nucleo.leer(r.voces())? == "{roto"
+    }
+}
+
+test "voces.json solo lo lee el usuario y dos a la vez no se pisan" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = std.r#test.TempDir.with_prefix("oido-personas")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let r = nucleo.Rutas { datos: "${d.path()}/datos", config: "", ejecucion: "" }
+        let quienes: Vec<u64> = [0, 1, 2, 3]
+        std.tasks.par_for(quienes) { k => diez_voces(r, k) }
+        assert cargar(r)?.voces.len() == 40
+        assert std.sys.Fs.stat(r.voces())?.mode & 511 == 384
+    }
+}
+
+priv fn diez_voces(r: nucleo.Rutas, k: u64) needs { std.sys.Fs } {
+    for i in 0..10 {
+        let _ = try modificar(r) { mut v => v.voces.push(voz("v$k-$i", "", [1.0])) }
+    }
+}
+
+test "se pregunta por tres voces como mucho, primero quien más habló" {
+    let personas: Vec<nucleo.Persona> = []
+    let ts: Vec<nucleo.Tramo> = []
+    let v = nucleo.Voces { voces: [] }
+    for i in 1..=5 {
+        personas.push(nucleo.Persona { id: "p$i", nombre: "Persona $i", voz: "v$i" })
+        v.voces.push(voz("v$i", if i == 5 { "Ana" } else { "" }, [1.0]))
+        ts.push(frase_de("p$i", 0, i * 1_000, "frase $i"))
+    }
+    ts.push(frase_de("p4", 9_000, 9_100, std.text.repeat("ñandú ", 60)))
+    let p = preguntas(nucleo.Transcripcion { motor: "", modelo: "", personas: personas, tramos: ts }, v)
+    assert p.len() == 3 && p[0].voz == "v4" && p[0].frase == "frase 4" && p[2].voz == "v2"
+}

@@ -1,0 +1,171 @@
+namespace personas
+
+/// Provisionales: se ajustan con reuniones propias para que no salga ningún nombre falso.
+@derive(Copy)
+pub struct Umbrales {
+    /// Desde aquí se pone el nombre.
+    pub seguro: f32 = 0.70
+    /// Desde aquí se pregunta «¿es Ana?».
+    pub dudoso: f32 = 0.50
+    /// Ventaja mínima sobre la siguiente persona.
+    pub margen: f32 = 0.10
+    /// Desde aquí la huella nueva entra sola en el perfil.
+    pub guardar: f32 = 0.80
+}
+
+/// La huella de un hablante de esta reunión.
+pub struct Oida {
+    pub hablante: u32
+    pub huella: Vec<f32>
+}
+
+/// `Segura`: se pone el nombre. `Dudosa`: «Ana (?)» y se pregunta. `Nueva`: «Persona 1» y se pregunta.
+@derive(Eq, Copy, Show)
+pub enum Certeza { Segura, Dudosa, Nueva }
+
+pub struct Resultado {
+    pub hablante: u32
+    pub certeza: Certeza
+    /// Perfil al que pertenece, aunque no tenga nombre. Vacío: hay que crear uno.
+    pub voz: str
+    /// Vacío: nadie ha dicho quién es («Persona 1»).
+    pub nombre: str
+    /// Parecido con `voz`; 0 si está vacío.
+    pub parecido: f32
+}
+
+pub const HUELLAS_MAX: u64 = 5
+
+/// La huella con longitud 1, o vacía si no sirve (ceros, NaN).
+priv fn unitaria(h: Vec<f32>) -> Vec<f32> {
+    let suma: f64 = 0.0
+    for x in h { suma += x.to_f64() * x.to_f64() }
+    let salida: Vec<f32> = []
+    if !suma.is_finite() || suma < 0.000000000001 { return salida }
+    let largo = suma.sqrt()
+    for x in h { salida.push((x.to_f64() / largo).to_f32()) }
+    salida
+}
+
+/// Similitud de coseno. -1 si no se pueden comparar.
+pub fn parecido(a: Vec<f32>, b: Vec<f32>) -> f32 {
+    let x = unitaria(a)
+    let y = unitaria(b)
+    if x.is_empty() || x.len() != y.len() { return -1.0 }
+    let suma: f64 = 0.0
+    for i in 0..x.len() { suma += x[i].to_f64() * y[i].to_f64() }
+    suma.to_f32()
+}
+
+@derive(Copy)
+priv struct Par {
+    oida: u64
+    voz: u64
+    parecido: f32
+}
+
+/// Dos perfiles con el mismo nombre son la misma persona.
+priv fn misma_persona(a: nucleo.Voz, b: nucleo.Voz) -> bool {
+    a.id == b.id || (!a.nombre.is_empty() && a.nombre == b.nombre)
+}
+
+/// Compara a cada hablante con las voces hechas por el mismo `modelo`. En una reunión nadie comparte
+/// nombre ni perfil: se lo queda el más parecido. Devuelve un resultado por hablante, en el mismo orden.
+pub fn reconocer(oidas: Vec<Oida>, modelo: str, voces: nucleo.Voces, u: Umbrales) -> Vec<Resultado> {
+    let pares: Vec<Par> = []
+    let salida: Vec<Resultado> = []
+    for i in 0..oidas.len() {
+        salida.push(Resultado { hablante: oidas[i].hablante, certeza: .Nueva, voz: "", nombre: "", parecido: 0.0 })
+        for j in 0..voces.voces.len() {
+            if voces.voces[j].modelo != modelo { continue }
+            let mejor: f32 = -1.0
+            for h in voces.voces[j].huellas { mejor = std.num.max(mejor, parecido(oidas[i].huella, h)) }
+            if mejor >= u.dudoso { pares.push(Par { oida: i, voz: j, parecido: mejor }) }
+        }
+    }
+    pares.sort_by { a, b => if a.parecido > b.parecido { .Less } else if a.parecido < b.parecido { .Greater } else { .Equal } }
+    let dadas: Vec<u64> = []
+    let listas: Vec<bool> = Vec.filled(oidas.len(), false)
+    for p in pares {
+        let v = voces.voces[p.voz]
+        let sin_nombre = v.nombre.is_empty()
+        if listas[p.oida] || (sin_nombre && !salida[p.oida].voz.is_empty()) { continue }
+        let ocupada = false
+        for d in dadas { if misma_persona(voces.voces[d], v) { ocupada = true } }
+        if ocupada { continue }
+        let rival: f32 = -1.0
+        for q in pares {
+            if q.oida == p.oida && !misma_persona(voces.voces[q.voz], v) { rival = std.num.max(rival, q.parecido) }
+        }
+        let segura = p.parecido >= u.seguro && p.parecido - rival >= u.margen
+        // Sin nombre y sin claridad no aporta nada; con parecido alto es el mismo desconocido de otra vez,
+        // y si no gana con claridad aún se puede sugerir el nombre de otro.
+        if sin_nombre && p.parecido < u.seguro { continue }
+        if segura || sin_nombre {
+            salida[p.oida].voz = v.id.clone()
+            salida[p.oida].parecido = p.parecido
+        }
+        if !sin_nombre {
+            // Una duda no apunta al perfil de esa persona: puede ser otra.
+            salida[p.oida].certeza = if segura { .Segura } else { .Dudosa }
+            salida[p.oida].nombre = v.nombre.clone()
+        }
+        listas[p.oida] = segura || !sin_nombre
+        dadas.push(p.voz)
+    }
+    salida
+}
+
+/// Deja anotada la voz de un hablante y devuelve el id de su perfil. A una conocida le añade la huella si
+/// se parece lo bastante; las demás se guardan sin nombre, para reconocerlas la próxima vez.
+/// Devuelve "" si la huella no sirve.
+pub fn anotar(mut voces: nucleo.Voces, oida: Oida, r: Resultado, modelo: str, u: Umbrales) -> str {
+    let huella = unitaria(oida.huella)
+    if huella.is_empty() { return "" }
+    if !r.voz.is_empty() {
+        if r.parecido >= u.guardar { let _ = anadir_huella(mut voces, r.voz, huella, false) }
+        return r.voz.clone()
+    }
+    crear(mut voces, "", huella, modelo)
+}
+
+/// Aprende la voz de alguien cuyo nombre se sabe con certeza, como `yo` en la pista del micrófono.
+pub fn aprender(mut voces: nucleo.Voces, nombre: str, huella: Vec<f32>, modelo: str) -> str {
+    let h = unitaria(huella)
+    if h.is_empty() { return "" }
+    for v in voces.voces {
+        if v.nombre == nombre && v.modelo == modelo {
+            let id = v.id.clone()
+            let _ = anadir_huella(mut voces, id, h, true)
+            return id
+        }
+    }
+    crear(mut voces, nombre, h, modelo)
+}
+
+priv fn crear(mut voces: nucleo.Voces, nombre: str, huella: Vec<f32>, modelo: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(modelo)
+    for x in huella { b.push_u32_le(x.to_bits()) }
+    // Sale de la propia huella: repetir una reunión no llena el archivo de copias.
+    let hex = std.text.to_hex(std.hash.blake3(b).to_vec())
+    let id = "v_${hex[0..12]}"
+    for v in voces.voces { if v.id == id { return id } }
+    voces.voces.push(nucleo.Voz { id: id.clone(), nombre: nombre.clone(), huellas: [huella.clone()], modelo: modelo.clone() })
+    id
+}
+
+/// Añade una huella a un perfil con sitio. Una `confirmada` por una persona sustituye a la más vieja si no lo hay.
+priv fn anadir_huella(mut voces: nucleo.Voces, id: str, huella: Vec<f32>, confirmada: bool) -> bool {
+    for i in 0..voces.voces.len() {
+        if voces.voces[i].id != id { continue }
+        for h in voces.voces[i].huellas { if parecido(h, huella) > 0.999 { return false } }
+        if voces.voces[i].huellas.len() >= HUELLAS_MAX {
+            if !confirmada { return false }
+            voces.voces[i].huellas = voces.voces[i].huellas.slice(1, HUELLAS_MAX)
+        }
+        voces.voces[i].huellas.push(huella.clone())
+        return true
+    }
+    false
+}
