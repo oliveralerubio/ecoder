@@ -1,0 +1,377 @@
+/// Lo que se pinta. `dibujar` solo lee el estado.
+namespace panel
+
+pub fn dibujar(s: Panel, mut v: ui.View<Msg>) {
+    let t = Tinta.de(s.oscuro)
+    let estrecha = v.width() < 900.0
+    let raiz = v.style(ui.Style { bg: .Some(t.fondo) })
+    v.key(.Char('f'), ui.Mods { cmd: true }, .EnfocarFiltro)
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Up, ui.Mods {}, .Mover(-1))
+    v.key(.Down, ui.Mods {}, .Mover(1))
+    v.key(.PageUp, ui.Mods {}, .Rodar { lista: .Detalle, dy: 40.0 - ui.engine.points(s.detalle.view) })
+    v.key(.PageDown, ui.Mods {}, .Rodar { lista: .Detalle, dy: ui.engine.points(s.detalle.view) - 40.0 })
+    v.key(.Home, ui.Mods {}, .Ir { lista: .Detalle, a: 0.0 })
+    v.key(.End, ui.Mods {}, .Ir { lista: .Detalle, a: 1.0 })
+    v.stack("todo", ui.Box { h: .Fill }) { mut v =>
+        v.col("raiz", ui.Box { h: .Fill, style: raiz }) { mut v =>
+            cabecera(s, t, mut v)
+            raya(mut v, "raya", t)
+            if !s.aviso.is_empty() { aviso(mut v, t, s.aviso, true) }
+            else if !s.error_servicio.is_empty() { aviso(mut v, t, "oido no responde: ${s.error_servicio}", false) }
+            match s.vista {
+                .Reuniones => v.row("cuerpo", ui.Box { h: .Fill }) { mut v =>
+                    barra(s, t, if estrecha { 256.0 } else { 320.0 }, mut v)
+                    detalle(s, t, if estrecha { 20.0 } else { 36.0 }, mut v)
+                }
+                .Modelos => modelos(s, t, if estrecha { 20.0 } else { 36.0 }, mut v)
+            }
+        }
+        if !(s.dialogo is .Ninguno) { dialogo(s, t, mut v) }
+    }
+}
+
+priv fn pestana(mut v: ui.View<Msg>, t: Tinta, clave: str, nombre: str, puesta: bool, vista: Vista) {
+    let id = v.scope_id().child(clave)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(13.0, if puesta { GRUESA } else { MEDIA }, .Center), color: .Some(if puesta { t.texto } else { t.suave })
+        bg: .Some(if puesta { t.elegida } else { ui.Color.clear() }), hover_bg: .Some(if puesta { t.elegida } else { t.alta })
+        pressed_bg: .Some(t.elegida), radius: 7.0, pad: ui.Insets.xy(12.0, 6.0), focus_for: id
+    })
+    v.button_box(clave, nombre, .Hug, .Fixed(32.0), st, .Ver(vista))
+    v.describe(if puesta { ui.SELECTED } else { 0 }, "")
+}
+
+priv fn cabecera(s: Panel, t: Tinta, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(t.barra) })
+    v.row("cabecera", ui.Box { h: .Fixed(52.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        pestana(mut v, t, "reuniones", "Reuniones", s.vista is .Reuniones, .Reuniones)
+        pestana(mut v, t, "modelos", "Modelos", s.vista is .Modelos, .Modelos)
+        v.spacer("hueco", .Fixed(8.0), .Fixed(1.0))
+        let e = s.servicio
+        let ocupada = s.haciendo(.Grabadora)
+        v.row("estado", ui.Box { justify: .End, align: .Center, gap: 8.0 }) { mut v =>
+            if e.grabando {
+                punto(mut v, "luz", t.rojo)
+                let que = if e.nombre.is_empty() { "Grabando" } else { "Grabando  ·  ${ui.tokens.fit(e.nombre, 24, .Right)}" }
+                v.text_box("que", que, .Hug, .Fixed(19.0), v.style(letra(13.0, MEDIA, t.texto)))
+                let va = if s.ahora_ms > e.inicio_ms { reloj(s.ahora_ms - e.inicio_ms) } else { "0:00" }
+                v.text_box("tiempo", va, .Hug, .Fixed(19.0), v.style(letra(13.0, CIFRA, t.rojo)))
+            } else if !s.error_servicio.is_empty() {
+                punto(mut v, "luz", t.ambar)
+                v.text_box("que", "Sin servicio", .Hug, .Fixed(19.0), v.style(letra(13.0, MEDIA, t.ambar)))
+            } else if e.conocido {
+                let que = if e.procesando.is_empty() { "Esperando una llamada" } else { "Procesando una reunión" }
+                v.text_box("que", que, .Hug, .Fixed(19.0), v.style(letra(13.0, SANS, t.suave)))
+            }
+        }
+        if e.grabando {
+            boton(mut v, t, "descartar", "Descartar", .Discreto, !ocupada, .PedirDescartar)
+            boton(mut v, t, "terminar", "Terminar", .Peligro, !ocupada, .Grabar)
+        } else {
+            boton(mut v, t, "grabar", "Grabar", .Principal, e.conocido && !ocupada, .Grabar)
+        }
+    }
+}
+
+priv fn aviso(mut v: ui.View<Msg>, t: Tinta, que: str, se_quita: bool) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.fondo, t.ambar, 0.12)) })
+    v.row("aviso", ui.Box { align: .Center, gap: 12.0, min_h: 44.0, pad: ui.Insets.xy(20.0, 6.0), style: st }) { mut v =>
+        v.col("caja", ui.Box {}) { mut v => texto(mut v, "texto", que, 13.0, SANS, t.texto) }
+        if se_quita { boton(mut v, t, "quitar", "Cerrar", .Discreto, true, .QuitarAviso) }
+    }
+}
+
+/// El estado de una reunión, en color y en palabras.
+priv fn estado_de(s: Panel, r: nucleo.Reunion, t: Tinta) -> (str, ui.Color) {
+    let ahora = s.servicio.procesando == r.id
+    match r.estado {
+        "grabando" => ("Grabando", t.rojo)
+        "grabada" => if ahora { ("Transcribiendo", t.ambar) } else { ("En cola", t.ambar) }
+        "transcrita" => if ahora { ("Resumiendo", t.ambar) } else { ("Transcrita", t.acento) }
+        "resumida" => ("Con resumen", t.acento)
+        "fallida" => ("Falló", t.rojo)
+        otro => (otro.clone(), t.suave)
+    }
+}
+
+priv fn barra(s: Panel, t: Tinta, ancho: f32, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(t.barra) })
+    v.col("barra", ui.Box { w: .Fixed(ancho), h: .Fill, style: st }) { mut v =>
+        v.col("busca", ui.Box { pad: ui.Insets { left: 12.0, right: 12.0, top: 12.0, bottom: 6.0 } }) { mut v =>
+            campo(mut v, t, "filtro", "Buscar en nombres y texto", s.filtro, .Fill, { move x => .Filtro(x) })
+        }
+        if !s.error_lista.is_empty() {
+            hueco(mut v, "vacio", t, 20.0, "No se pueden leer las reuniones", s.error_lista)
+        } else if s.cargada && s.fichas.is_empty() {
+            hueco(mut v, "vacio", t, 20.0, "Aún no hay reuniones", "La próxima llamada se graba sola. También puedes pulsar Grabar.")
+        } else if s.filas.is_empty() && s.cargada {
+            if s.buscando { hueco(mut v, "vacio", t, 20.0, "Buscando…", "Leyendo las transcripciones.") }
+            else { hueco(mut v, "vacio", t, 20.0, "Sin resultados", "Ningún nombre ni transcripción contiene «${s.filtro.trim()}».") }
+        } else {
+            larga(mut v, t, "filas", s.lista, .Reuniones) { mut v, i =>
+                match s.filas[i] {
+                    .Dia(f) => v.col_ix(i, ui.Box { h: .Fixed(ALTO_DIA), justify: .End, pad: ui.Insets { left: 20.0, right: 14.0, bottom: 5.0 } }) { mut v =>
+                        linea(mut v, "dia", s.fichas[f].dia, 12.0, GRUESA, t.suave)
+                    }
+                    .Reunion(f) => reunion(s, s.fichas[f], i, t, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn reunion(s: Panel, f: Ficha, i: u64, t: Tinta, mut v: ui.View<Msg>) {
+    let puesta = f.r.id == s.elegida
+    v.col_ix(i, ui.Box { h: .Fixed(ALTO_REUNION), pad: ui.Insets { left: 8.0, right: 14.0, top: 1.0, bottom: 1.0 } }) { mut v =>
+        let id = v.scope_id().child("fila")
+        let st = v.style(ui.Style {
+            bg: .Some(if puesta { t.elegida } else { ui.Color.clear() }), hover_bg: .Some(if puesta { t.elegida } else { t.alta })
+            pressed_bg: .Some(if puesta { t.elegida } else { t.alta }), radius: 8.0, focus_for: id
+        })
+        v.col("fila", ui.Box { h: .Fill, justify: .Center, gap: 2.0, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+            v.on_click(.Elegir(f.r.id.clone()))
+            v.describe(if puesta { ui.SELECTED } else { 0 }, "")
+            linea(mut v, "titulo", f.titulo, 14.0, if puesta { GRUESA } else { MEDIA }, t.texto)
+            v.row("datos", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                let (estado, color) = estado_de(s, f.r, t)
+                let cuando = if f.duracion.is_empty() { f.hora.clone() } else { "${f.hora}  ·  ${f.duracion}" }
+                linea(mut v, "cuando", cuando, 12.0, CIFRA, t.suave)
+                punto(mut v, "luz", color)
+                v.text_box("estado", estado, .Hug, .Fixed(17.0), v.style(letra(12.0, MEDIA, color)))
+            }
+        }
+    }
+}
+
+priv fn detalle(s: Panel, t: Tinta, margen: f32, mut v: ui.View<Msg>) {
+    v.col("detalle", ui.Box { h: .Fill }) { mut v =>
+        let .Some(f) = s.ficha() else {
+            if s.cargada && s.fichas.is_empty() { hueco(mut v, "vacio", t, margen, "Aquí se lee cada reunión", "Quién dijo qué y en qué minuto.") }
+            return
+        }
+        titulo(s, f, t, margen, mut v)
+        if f.r.estado == "fallida" { fallo(s, f, t, margen, mut v) }
+        match s.transcripcion {
+            .Some(tr) => {
+                if tr.tramos.is_empty() { hueco(mut v, "vacio", t, margen, "No se oyó a nadie", "La grabación no tiene voces que transcribir.") }
+                else {
+                    larga(mut v, t, "tramos", s.detalle, .Detalle) { mut v, i =>
+                        if i == 0 { voces(s, tr, t, margen, mut v) } else { tramo(tr, i - 1, i, t, margen, mut v) }
+                    }
+                }
+            }
+            .None => {
+                if !s.error_detalle.is_empty() { hueco(mut v, "vacio", t, margen, "No se puede leer la transcripción", s.error_detalle) }
+                else {
+                    match f.r.estado {
+                        "fallida" => {}
+                        "grabando" => hueco(mut v, "vacio", t, margen, "Se está grabando", "La transcripción aparece aquí poco después de terminar.")
+                        "grabada" => {
+                            if s.servicio.procesando == f.r.id { hueco(mut v, "vacio", t, margen, "Transcribiendo…", "Una hora de reunión tarda unos dos minutos.") }
+                            else { hueco(mut v, "vacio", t, margen, "En cola", "Se transcribe en cuanto acabe lo anterior.") }
+                        }
+                        _ => hueco(mut v, "vacio", t, margen, "Sin transcripción", "Pulsa Volver a transcribir para hacerla con el audio guardado.")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn titulo(s: Panel, f: Ficha, t: Tinta, margen: f32, mut v: ui.View<Msg>) {
+    v.col("titulo", ui.Box { gap: 10.0, pad: ui.Insets { left: margen, right: margen, top: 18.0, bottom: 14.0 } }) { mut v =>
+        v.col("nombre", ui.Box { gap: 2.0 }) { mut v =>
+            linea(mut v, "texto", f.titulo, 21.0, GRUESA, t.texto)
+            v.row("datos", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                let (estado, color) = estado_de(s, f.r, t)
+                let cuando = if f.duracion.is_empty() { "${f.dia}, ${f.hora}" } else { "${f.dia}, ${f.hora}  ·  ${f.duracion}" }
+                v.text_box("cuando", cuando, .Hug, .Fixed(19.0), v.style(letra(13.0, CIFRA, t.suave)))
+                v.spacer("aire", .Fixed(4.0), .Fixed(1.0))
+                punto(mut v, "luz", color)
+                v.text_box("estado", estado, .Hug, .Fixed(19.0), v.style(letra(13.0, MEDIA, color)))
+            }
+        }
+        if se_procesa(f.r.estado) && (f.r.estado != "fallida" || !s.nota.is_empty()) {
+            v.row("botones", ui.Box { gap: 8.0 }) { mut v =>
+                if !s.nota.is_empty() { boton(mut v, t, "nota", "Abrir nota", .Principal, true, .AbrirNota) }
+                if f.r.estado != "fallida" && f.r.estado != "grabada" {
+                    let libre = s.servicio.procesando != f.r.id && !s.haciendo(.Reunion(f.r.id.clone()))
+                    boton(mut v, t, "repetir", "Volver a transcribir", .Normal, libre, .Procesar(f.r.id.clone()))
+                }
+            }
+        }
+    }
+    raya(mut v, "raya", t)
+}
+
+priv fn fallo(s: Panel, f: Ficha, t: Tinta, margen: f32, mut v: ui.View<Msg>) {
+    v.col("fallo", ui.Box { pad: ui.Insets { left: margen, right: margen, top: 14.0, bottom: 14.0 } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(t.fondo, t.rojo, 0.10)), radius: 10.0 })
+        v.row("caja", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets { left: 16.0, right: 12.0, top: 12.0, bottom: 12.0 }, style: st }) { mut v =>
+            v.col("causa", ui.Box { gap: 2.0 }) { mut v =>
+                let que = match f.r.paso { "transcribir" => "No se pudo transcribir", "resumir" => "No se pudo resumir", _ => "No se pudo procesar" }
+                texto(mut v, "que", que, 14.0, GRUESA, t.texto)
+                texto(mut v, "error", if f.r.error.is_empty() { "No quedó anotada la causa." } else { f.r.error }, 13.0, SANS, t.texto)
+            }
+            let libre = s.servicio.procesando != f.r.id && !s.haciendo(.Reunion(f.r.id.clone()))
+            boton(mut v, t, "reintentar", "Reintentar", .Principal, libre, .Procesar(f.r.id.clone()))
+        }
+    }
+}
+
+/// La primera frase suya con algo de sustancia.
+priv fn frase_de(tr: nucleo.Transcripcion, persona: str) -> str {
+    let mejor: Option<u64> = .None
+    for i in 0..tr.tramos.len() {
+        let x = tr.tramos[i]
+        if x.persona == persona {
+            if x.texto.len() >= 24 { return "«${x.texto}»" }
+            mejor = .Some(i)
+        }
+    }
+    if mejor is .Some(i) { "«${tr.tramos[i].texto}»" } else { "" }
+}
+
+/// El primer renglón: un campo por cada voz sin nombre, con algo que dijo para reconocerla.
+priv fn voces(s: Panel, tr: nucleo.Transcripcion, t: Tinta, margen: f32, mut v: ui.View<Msg>) {
+    v.col_ix(0, ui.Box { pad: ui.Insets { left: margen, right: margen, top: 16.0 } }) { mut v =>
+        let faltan: u64 = 0
+        for p in tr.personas { if sin_nombre(p) { faltan += 1 } }
+        if faltan == 0 { return }
+        let st = v.style(ui.Style { bg: .Some(t.barra), border_w: 1.0, border: .Some(t.linea), radius: 10.0 })
+        v.col("voces", ui.Box { gap: 14.0, pad: ui.Insets.xy(16.0, 14.0), style: st }) { mut v =>
+            texto(mut v, "quien", if faltan == 1 { "¿De quién es esta voz?" } else { "¿De quién son estas voces?" }, 14.0, GRUESA, t.texto)
+            for i in 0..tr.personas.len() {
+                let p = tr.personas[i]
+                if !sin_nombre(p) { continue }
+                v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+                    v.row("frase", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("nombre", if p.nombre.is_empty() { "Voz nueva" } else { p.nombre }, .Hug, .Fixed(19.0), v.style(letra(13.0, GRUESA, color_de(tr, p.id, t))))
+                        linea(mut v, "dijo", frase_de(tr, p.id), 13.0, SANS, t.suave)
+                    }
+                    v.row("pone", ui.Box { gap: 8.0 }) { mut v =>
+                        campo(mut v, t, "campo", "Nombre", s.nombres[i], .Fixed(280.0), { move x => .Nombre { ix: i, texto: x } })
+                        v.on_key(.Enter, ui.Mods {}, .Nombrar(i))
+                        let lista = nombre_valido(s.nombres[i]) && !s.haciendo(.Reunion(s.elegida.clone()))
+                        boton(mut v, t, "guardar", if p.dudosa { "Confirmar" } else { "Guardar" }, .Normal, lista, .Nombrar(i))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn color_de(tr: nucleo.Transcripcion, persona: str, t: Tinta) -> ui.Color {
+    for i in 0..tr.personas.len() { if tr.personas[i].id == persona { return t.voces[i % 6] } }
+    t.suave
+}
+
+priv fn tramo(tr: nucleo.Transcripcion, n: u64, i: u64, t: Tinta, margen: f32, mut v: ui.View<Msg>) {
+    let x = tr.tramos[n]
+    let sigue = n > 0 && tr.tramos[n - 1].persona == x.persona
+    v.row_ix(i, ui.Box { gap: 14.0, pad: ui.Insets { left: margen, right: margen, top: if sigue { 4.0 } else { 16.0 }, bottom: if n + 1 == tr.tramos.len() { 28.0 } else { 0.0 } } }) { mut v =>
+        let gris = v.style(ui.Style { font: ui.Font.sized(12.0, CIFRA), color: .Some(t.suave) })
+        v.col("cuando", ui.Box { w: .Fixed(48.0), pad: ui.Insets { top: 3.0 } }) { mut v => v.text_box("minuto", reloj(x.inicio_ms), .Fill, .Fixed(17.0), gris) }
+        v.col("dicho", ui.Box { max_w: 720.0, gap: 1.0 }) { mut v =>
+            if !sigue { quien(tr, x.persona, t, mut v) }
+            texto(mut v, "texto", x.texto, 15.0, SANS, t.texto)
+        }
+    }
+}
+
+priv fn quien(tr: nucleo.Transcripcion, persona: str, t: Tinta, mut v: ui.View<Msg>) {
+    let color = color_de(tr, persona, t)
+    for i in 0..tr.personas.len() {
+        let p = tr.personas[i]
+        if p.id != persona { continue }
+        let nombre = if p.nombre.is_empty() { "Voz nueva" } else { p.nombre.clone() }
+        if sin_nombre(p) {
+            let id = v.scope_id().child("quien")
+            let st = v.style(ui.Style { font: ui.Font.sized(14.0, GRUESA), color: .Some(color), bg: .Some(ui.Color.clear()), hover_bg: .Some(t.alta), pressed_bg: .Some(t.alta), radius: 5.0, pad: vacio(), focus_for: id })
+            v.button_box("quien", "$nombre  ·  poner nombre", .Hug, .Fixed(21.0), st, .EnfocarVoz(i))
+        } else {
+            v.text_box("quien", nombre, .Hug, .Fixed(21.0), v.style(letra(14.0, GRUESA, color)))
+        }
+        return
+    }
+    v.text_box("quien", "Sin identificar", .Hug, .Fixed(21.0), v.style(letra(14.0, GRUESA, color)))
+}
+
+priv fn modelos(s: Panel, t: Tinta, margen: f32, mut v: ui.View<Msg>) {
+    if !s.modelos_leidos { hueco(mut v, "vacio", t, margen, "Leyendo los modelos…", ""); return }
+    if !s.error_modelos.is_empty() { hueco(mut v, "vacio", t, margen, "No se pueden leer los modelos", s.error_modelos); return }
+    if s.modelos.is_empty() { hueco(mut v, "vacio", t, margen, "No hay modelos en el catálogo", "Ejecuta oido diagnostico para ver qué falta."); return }
+    v.scroll("modelos", ui.Box { h: .Fill }) { mut v =>
+        v.col("ancho", ui.Box { max_w: 860.0, pad: ui.Insets { left: margen, right: margen, top: 8.0, bottom: 28.0 } }) { mut v =>
+            grupo(s, t, "aqui", "En este equipo", true, mut v)
+            grupo(s, t, "fuera", "Para descargar", false, mut v)
+        }
+    }
+}
+
+priv fn grupo(s: Panel, t: Tinta, clave: str, nombre: str, instalados: bool, mut v: ui.View<Msg>) {
+    let cuantos: u64 = 0
+    for m in s.modelos { if m.instalado == instalados { cuantos += 1 } }
+    if cuantos == 0 && !instalados { return }
+    v.col(clave, ui.Box { pad: ui.Insets { top: 18.0 } }) { mut v =>
+        linea(mut v, "grupo", nombre, 15.0, GRUESA, t.texto)
+        if cuantos == 0 { texto(mut v, "nada", "Ninguno todavía. Descarga uno para poder transcribir.", 13.0, SANS, t.suave) }
+        for i in 0..s.modelos.len() { if s.modelos[i].instalado == instalados { modelo(s, s.modelos[i], i, t, mut v) } }
+    }
+}
+
+priv fn modelo(s: Panel, m: Modelo, i: u64, t: Tinta, mut v: ui.View<Msg>) {
+    v.col_ix(i, ui.Box {}) { mut v =>
+        v.row("fila", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 11.0) }) { mut v =>
+            v.col("que", ui.Box { gap: 1.0 }) { mut v =>
+                linea(mut v, "nombre", m.nombre, 14.0, MEDIA, t.texto)
+                linea(mut v, "detalle", if m.detalle.is_empty() { m.tamano } else if m.tamano.is_empty() { m.detalle } else { "${m.tamano}  ·  ${m.detalle}" }, 12.0, SANS, t.suave)
+            }
+            let libre = !s.haciendo(.CambiarModelo)
+            if s.descarga is .Some(d) && d.variante == m.variante { bajando(d, t, mut v) }
+            else if !m.instalado { boton(mut v, t, "bajar", "Descargar", .Normal, s.descarga is .None, .Descargar(m.variante.clone())) }
+            else if m.en_uso {
+                punto(mut v, "luz", t.acento)
+                v.text_box("uso", "En uso", .Hug, .Fixed(19.0), v.style(letra(13.0, MEDIA, t.acento)))
+            } else {
+                boton(mut v, t, "borrar", "Borrar", .Discreto, libre, .PedirBorrar { variante: m.variante.clone(), nombre: m.nombre.clone() })
+                boton(mut v, t, "usar", "Usar", .Normal, libre, .Usar(m.variante.clone()))
+            }
+        }
+        raya(mut v, "raya", t)
+    }
+}
+
+priv fn bajando(d: Descarga, t: Tinta, mut v: ui.View<Msg>) {
+    let parte = if d.total == 0 { 0.0 } else { ui.clamp01(d.hechos.to_f32() / d.total.to_f32()) }
+    v.col("bajando", ui.Box { w: .Fixed(190.0), gap: 6.0 }) { mut v =>
+        let va = if d.total == 0 { "Empezando la descarga…" } else { "${(parte * 100.0).to_u64()} %  ·  ${peso(d.hechos)} de ${peso(d.total)}" }
+        linea(mut v, "va", va, 12.0, CIFRA, t.texto)
+        let carril = v.style(ui.Style { bg: .Some(t.linea), corners: .Capsule, clip_children: true })
+        v.row("carril", ui.Box { h: .Fixed(6.0), style: carril }) { mut v =>
+            v.rect("hecho", ui.Box { w: .Fixed(190.0 * parte), h: .Fill, style: v.style(ui.Style { bg: .Some(t.acento), corners: .Capsule }) })
+        }
+    }
+}
+
+priv fn dialogo(s: Panel, t: Tinta, mut v: ui.View<Msg>) {
+    let velo = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.55)) })
+    v.col("dialogo", ui.Box { h: .Fill, align: .Center, justify: .Center, style: velo }) { mut v =>
+        let (pregunta, explica, hacer) = match s.dialogo {
+            .BorrarModelo { nombre, .. } => ("¿Borrar $nombre?", "Se libera su espacio en el disco. Puedes volver a descargarlo.", "Borrar")
+            _ => ("¿Descartar esta grabación?", "Se para y se borra el audio. No se puede deshacer.", "Descartar")
+        }
+        let caja = v.style(ui.Style { overlay: true, bg: .Some(t.fondo), border_w: 1.0, border: .Some(t.linea), radius: 12.0 })
+        v.col("caja", ui.Box { w: .Fixed(400.0), gap: 6.0, pad: ui.Insets.all(22.0), style: caja }) { mut v =>
+            v.describe_dialog()
+            v.key(.Escape, ui.Mods {}, .Escape)
+            texto(mut v, "pregunta", pregunta, 16.0, GRUESA, t.texto)
+            texto(mut v, "explica", explica, 13.0, SANS, t.suave)
+            v.row("botones", ui.Box { justify: .End, gap: 8.0, pad: ui.Insets { top: 14.0 } }) { mut v =>
+                boton(mut v, t, "cancelar", "Cancelar", .Normal, true, .Escape)
+                boton(mut v, t, "confirmar", hacer, .Peligro, true, .Confirmar)
+            }
+        }
+    }
+}

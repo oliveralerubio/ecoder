@@ -1,0 +1,78 @@
+/// Capturas reales, sin ventana: `OIDO_CAPTURAS=/carpeta panel/construir test panel --tag real`.
+namespace panel
+
+/// Pinta hasta que las listas saben su alto y guarda el PNG.
+priv fn retratar(dir: str, nombre: str, w: f32, h: f32, mut s: Panel, tecla: Option<ui.KeyIn>) needs { ui.WindowHost } {
+    let sh = ui.Window.open(w, h, "oido", if s.oscuro { .Dark } else { .Light }, .Headless {})
+    defer sh.close()
+    assert sh.is_open()
+    letras(mut sh)
+    let e = ui.Scene.open<Msg>(1024, w, h)
+    e.prefer(.Instant)
+    for i in 0..5u64 {
+        e.invalidate()
+        e.input_with(mut s, .Tick { now_ns: 1_000_000_000 + i * 100_000_000 }, dibujar, on_captura)
+        if i == 3 && tecla is .Some(k) { for _j in 0..3u64 { e.input_with(mut s, .Key { key: k }, dibujar, on_captura) } }
+        let k = e.step_host_with(s, mut sh, dibujar)
+        let _ = sh.present_offscreen(mut e, k, false)
+        let _ = s.medir(e)
+    }
+    assert sh.screenshot("$dir/$nombre-${w.to_u64()}x${h.to_u64()}.png")
+}
+
+priv fn on_captura(mut s: Panel, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move m, mut cmds)
+    move cmds
+}
+
+priv fn abrir_de(mut s: Panel, id: str, tramos: u64, nota: str) {
+    s.elegida = id.clone()
+    s.poner_transcripcion(if tramos == 0 { .None } else { .Some(transcripcion_de(tramos)) }, "", nota)
+}
+
+priv fn todas(dir: str, w: f32, h: f32) needs { ui.WindowHost, std.sys.Clock } {
+    let s = panel_de_ejemplo()
+    abrir_de(mut s, "r8", 1400, "/n.md")
+    retratar(dir, "01-reunion", w, h, mut s, .None)
+    s.oscuro = false
+    retratar(dir, "02-reunion-clara", w, h, mut s, .None)
+    s.oscuro = true
+    s.servicio = Servicio { conocido: true, grabando: true, id: "x", nombre: "Google Meet", inicio_ms: AHORA - 754_000 }
+    let _ = s.detalle.scroll_to(ui.engine.units(9000.0))
+    retratar(dir, "03-grabando", w, h, mut s, .Some(.Tab))
+    s.dialogo = .Descartar
+    retratar(dir, "04-descartar", w, h, mut s, .None)
+    let f = panel_de_ejemplo()
+    abrir_de(mut f, "r6", 0, "")
+    f.aviso = "El motor no arrancó: falta la biblioteca libtranscribe.so"
+    retratar(dir, "05-fallo", w, h, mut f, .None)
+    let q = panel_de_ejemplo()
+    q.servicio.procesando = "r9"
+    abrir_de(mut q, "r9", 0, "")
+    retratar(dir, "06-transcribiendo", w, h, mut q, .None)
+    let n = panel_de_ejemplo()
+    abrir_de(mut n, "r8", 40, "/n.md")
+    on_captura(mut n, .Filtro("fagot"), ui.Cmds.new())
+    retratar(dir, "07-sin-resultados", w, h, mut n, .None)
+    let z = Panel.nuevo(true)
+    z.poner_fichas([])
+    z.error_servicio = "no encuentro el programa oido"
+    retratar(dir, "08-vacio", w, h, mut z, .None)
+    let m = panel_de_ejemplo()
+    m.vista = .Modelos
+    m.modelos_leidos = true
+    m.modelos = leer_modelos(JSON_MODELOS) ?? []
+    m.descarga = .Some(Descarga { variante: "whisper-large-v3/Q8_0", hechos: 610_000_000, total: 1_600_000_000 })
+    retratar(dir, "09-modelos", w, h, mut m, .None)
+    m.oscuro = false
+    retratar(dir, "10-modelos-claro", w, h, mut m, .None)
+}
+
+@tag("real") @timeout(ms: 120000)
+test "capturas de cada vista a los dos tamaños" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let .Some(dir) = std.sys.Env.var_non_empty("OIDO_CAPTURAS") else { return }
+        todas(dir, 720.0, 480.0)
+        todas(dir, 1280.0, 800.0)
+    }
+}

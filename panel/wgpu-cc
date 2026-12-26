@@ -1,0 +1,10 @@
+#!/bin/sh
+# Clang para compilar el panel con wgpu-native v29: BLOOD_CC="$PWD/panel/wgpu-cc". Lo usa `panel/construir`.
+# Blood 0.0.23 prohíbe ensamblador en paquetes externos y `ui` lo usa para declarar sus bibliotecas.
+# Sin __ELF__, `ui` toma su otra rama, que no las declara, y aquí se enlazan por su nombre.
+prefix="${WGPU_NATIVE:-$HOME/.local/wgpu-native}"
+for a in "$@"; do
+    case "$a" in -c|-E|-M|-MM|-S|-fsyntax-only) exec clang -DUI_LINUX_HAS_WGPU=1 -U__ELF__ "$@" ;; esac
+done
+exec clang "$@" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" -Wl,--as-needed -lwgpu_native \
+    -lwayland-client -lxkbcommon -lxcb -lxcb-randr -lharfbuzz -lfontconfig -lfreetype
