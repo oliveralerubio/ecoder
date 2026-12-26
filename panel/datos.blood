@@ -1,0 +1,212 @@
+/// Lo que el panel lee: reuniones, transcripción, nota y las respuestas del programa `oido`.
+namespace panel
+
+/// Una reunión con sus textos ya hechos, para no formatear fechas en cada cuadro.
+pub struct Ficha {
+    pub r: nucleo.Reunion
+    pub titulo: str
+    pub dia: str
+    pub hora: str
+    pub duracion: str
+}
+
+pub struct Servicio {
+    pub conocido: bool = false
+    pub grabando: bool = false
+    pub id: str = ""
+    pub nombre: str = ""
+    pub inicio_ms: u64 = 0
+    pub procesando: str = ""
+}
+
+pub struct Modelo {
+    pub variante: str
+    pub nombre: str
+    pub tamano: str = ""
+    pub instalado: bool = false
+    pub en_uso: bool = false
+    pub detalle: str = ""
+}
+
+const DIAS: [str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
+const MESES: [str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+fn dos(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// «1:02:07» o «4:05».
+pub fn reloj(ms: u64) -> str {
+    let s = ms / 1000
+    let h = s / 3600
+    if h > 0 { "$h:${dos(s / 60 % 60)}:${dos(s % 60)}" } else { "${s / 60}:${dos(s % 60)}" }
+}
+
+/// «52 min», «1 h 5 min», «40 s».
+pub fn duracion(ms: u64) -> str {
+    let s = ms / 1000
+    if s < 60 { return "$s s" }
+    let m = s / 60
+    if m < 60 { return "$m min" }
+    if m % 60 == 0 { "${m / 60} h" } else { "${m / 60} h ${m % 60} min" }
+}
+
+/// Las fechas de los archivos llegan de fuera: una hora imposible no debe cerrar la ventana.
+priv const MS_MAX: u64 = 9_000_000_000_000
+
+priv fn instante(ms: u64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: std.num.min(ms, MS_MAX).to_i64() * 1_000_000 }
+}
+
+fn local(ms: u64) -> std.time.DateTime needs { std.sys.Clock } {
+    let t = instante(ms)
+    std.time.local(t) catch { _ => std.time.utc(t) }
+}
+
+fn hora(d: std.time.DateTime) -> str { "${dos(d.time.hour.to_u64())}:${dos(d.time.minute.to_u64())}" }
+
+/// «Hoy», «Ayer», «mié 17 dic» o, de otro año, «17 dic 2025».
+fn dia(d: std.time.Date, hoy: std.time.Date) -> str {
+    let hace = std.time.days_from_civil(hoy) - std.time.days_from_civil(d)
+    if hace == 0 { return "Hoy" }
+    if hace == 1 { return "Ayer" }
+    let mes = MESES[d.month.to_u64() - 1]
+    if d.year != hoy.year { return "${d.day.to_u64()} $mes ${d.year.to_i64()}" }
+    let semana = match std.time.weekday(d) { .Mon => DIAS[0], .Tue => DIAS[1], .Wed => DIAS[2], .Thu => DIAS[3], .Fri => DIAS[4], .Sat => DIAS[5], .Sun => DIAS[6] }
+    "$semana ${d.day.to_u64()} $mes"
+}
+
+pub fn Ficha.de(r: nucleo.Reunion, ahora_ms: u64) -> Ficha needs { std.sys.Clock } {
+    let d = local(r.inicio_ms)
+    let h = hora(d)
+    let nombre = r.nombre.trim()
+    let titulo = if !nombre.is_empty() { nombre } else if r.tipo == "importada" { "Audio de las $h" } else { "Grabación de las $h" }
+    let largo = if r.duracion_ms == 0 { "" } else { duracion(r.duracion_ms) }
+    Ficha { r: r.clone(), titulo, dia: dia(d.date, local(ahora_ms).date), hora: h, duracion: largo }
+}
+
+/// De la más nueva a la más vieja.
+pub fn leer_fichas(rutas: nucleo.Rutas, ahora_ms: u64) -> Vec<Ficha> needs { std.sys.Fs, std.sys.Clock } fails { nucleo.ErrorDisco } {
+    let todas = nucleo.listar(rutas)?
+    todas.sort_by { a, b => b.inicio_ms.cmp(a.inicio_ms) }
+    [Ficha.de(r, ahora_ms) for r in todas]
+}
+
+/// Cambia cuando cambia algún archivo de alguna reunión: todos se escriben aparte y se renombran,
+/// y eso toca la fecha de su carpeta. Así, en reposo, no se vuelve a leer ningún JSON.
+pub fn huella(rutas: nucleo.Rutas) -> u64 needs { std.sys.Fs } {
+    let dir = rutas.reuniones()
+    let suma: u64 = 1
+    let entradas = std.sys.Fs.list(dir) catch { _ => [] }
+    for e in entradas {
+        let st = try { std.sys.Fs.stat("$dir/${e.name}")? } catch { _ => continue }
+        // Suma: el orden en que el disco da las carpetas no importa.
+        suma = suma.wrapping_add(std.hash.mix64(st.modified.ns.to_u64() ^ st.inode))
+    }
+    suma
+}
+
+@derive(std.Json)
+priv struct Resumen { nota: str = "" }
+
+/// La ruta de la nota de Obsidian, o vacío.
+pub fn leer_nota(rutas: nucleo.Rutas, id: str) -> str needs { std.sys.Fs } {
+    let texto = nucleo.leer("${rutas.reunion(id)}/resumen.json") catch { _ => return "" }
+    let c = std.json.Cursor.new(std.bytes.of_str(texto))
+    (c.opt_str("nota") catch { _ => return "" }) ?? ""
+}
+
+/// Minúsculas y sin acentos, para buscar.
+pub fn plegar(s: str) -> str {
+    let t = std.text.lower(s)
+    for (con, sin) in [("á", "a"), ("é", "e"), ("í", "i"), ("ó", "o"), ("ú", "u"), ("ü", "u"), ("ñ", "n")] {
+        if t.contains(con) { t = t.replace(con, sin) }
+    }
+    t
+}
+
+/// Si algún tramo dice `aguja` (ya plegada).
+pub fn dice(t: nucleo.Transcripcion, aguja: str) -> bool {
+    for x in t.tramos { if plegar(x.texto).contains(aguja) { return true } }
+    false
+}
+
+pub fn leer_estado(json: str) -> Option<Servicio> {
+    let datos = std.bytes.of_str(json)
+    let c = std.json.Cursor.new(datos)
+    try {
+        .Some(Servicio {
+            conocido: true
+            grabando: c.field("grabando")?.as_bool()?
+            id: c.str_or("id", "")?
+            nombre: c.str_or("nombre", "")?
+            inicio_ms: c.u64_or("inicio_ms", 0)?
+            procesando: c.str_or("procesando", "")?
+        })
+    } catch { _ => .None }
+}
+
+fn peso(bytes: u64) -> str {
+    if bytes >= 1_000_000_000 { 
+        let d = bytes / 100_000_000 + (if bytes % 100_000_000 >= 50_000_000 { 1 } else { 0 })
+        return "${d / 10},${d % 10} GB"
+    }
+    "${bytes / 1_000_000} MB"
+}
+
+/// Un número de bytes o un texto ya hecho.
+priv fn tamano(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    if c.kind()? is .Number { peso(c.as_u64()?) } else { c.as_str()? }
+}
+
+/// Una lista, un número o un texto.
+priv fn idiomas(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    match c.kind()? {
+        .Array => {
+            let todos: Vec<str> = []
+            let resto = c
+            while resto.next_elem()? is .Some(x) { todos.push(x.as_str()?) }
+            if todos.len() > 4 { "${todos.len()} idiomas" } else { std.text.join(todos, ", ") }
+        }
+        .Number => "${c.as_u64()?} idiomas"
+        _ => c.as_str()?
+    }
+}
+
+priv fn leer_modelo(c: std.json.Cursor) -> Modelo fails { std.json.Bad } {
+    let partes: Vec<str> = []
+    if c.opt_field("idiomas")? is .Some(i) { partes.push(idiomas(i)?) }
+    if c.bool_or("vocabulario", false)? { partes.push("admite vocabulario") }
+    if !c.bool_or("palabras", true)? { partes.push("sin tiempo por palabra") }
+    let licencia = c.str_or("licencia", "")?
+    if !licencia.is_empty() { partes.push(licencia) }
+    let variante = c.field("variante")?.as_str()?
+    Modelo {
+        nombre: c.str_or("nombre", variante)?
+        variante
+        tamano: match c.opt_field("tamano")? { .Some(t) => tamano(t)?, .None => "" }
+        instalado: c.bool_or("instalado", false)?
+        en_uso: c.bool_or("en_uso", false)?
+        detalle: std.text.join(partes, "  ·  ")
+    }
+}
+
+pub fn leer_modelos(json: str) -> Option<Vec<Modelo>> {
+    let datos = std.bytes.of_str(json)
+    let c = std.json.Cursor.new(datos)
+    try {
+        if !(c.kind()? is .Array) { return .None }
+        let salida: Vec<Modelo> = []
+        while c.next_elem()? is .Some(m) { salida.push(leer_modelo(m)?) }
+        .Some(salida)
+    } catch { _ => .None }
+}
+
+/// La última línea completa `{"hechos":n,"total":n}`.
+pub fn leer_progreso(salida: str) -> Option<(u64, u64)> {
+    let ultimo: Option<(u64, u64)> = .None
+    for linea in salida.lines() {
+        let datos = std.bytes.of_str(linea)
+        let c = std.json.Cursor.new(datos)
+        try { ultimo = .Some((c.field("hechos")?.as_u64()?, c.field("total")?.as_u64()?)) } catch { _ => {} }
+    }
+    ultimo
+}

@@ -1,0 +1,459 @@
+/// El estado de la ventana y lo que cambia con cada mensaje. Aquí no se toca el disco ni se lanza
+/// nada: lo que haga falta se deja en `pedidos` y lo cumple `main`.
+namespace panel
+
+@derive(Copy, Eq)
+pub enum Vista { Reuniones, Modelos }
+
+@derive(Copy, Eq)
+pub enum Lista { Reuniones, Detalle }
+
+@derive(Eq)
+pub enum Dialogo { Ninguno, Descartar, BorrarModelo { variante: str, nombre: str } }
+
+/// Qué comando es: decide qué hacer con su respuesta.
+@derive(Eq)
+pub enum Tarea {
+    Estado
+    Modelos
+    Buscar
+    Tema
+    /// Empezar, terminar o descartar.
+    Grabadora
+    /// Una orden sobre la reunión `id`.
+    Reunion { id: str }
+    Descarga
+    CambiarModelo
+}
+
+/// Lo que `main` debe hacer.
+@derive(Eq)
+pub enum Pedido {
+    /// Releer las reuniones si cambió algo en el disco.
+    Refrescar
+    /// Leer la transcripción de la reunión elegida.
+    Abrir
+    Oido { tarea: Tarea, args: Vec<str> }
+    Buscar { texto: str }
+    Nota { ruta: str }
+    Tema
+}
+
+/// La respuesta de un comando que terminó.
+@derive(Eq)
+pub struct Respuesta { pub tarea: Tarea, pub bien: bool, pub salida: str, pub error: str }
+
+pub enum Msg {
+    Nada
+    Latido
+    Ventana { enfocada: bool }
+    Cerrar
+    Ver { vista: Vista }
+    Elegir { id: str }
+    Mover { pasos: i64 }
+    Rodar { lista: Lista, dy: f32 }
+    /// A una fracción del recorrido: 0 es el principio y 1 el final.
+    Ir { lista: Lista, a: f32 }
+    /// Coger la barra de desplazamiento y moverla `a` partes del recorrido desde donde se cogió.
+    Asir { lista: Lista }
+    Arrastrar { lista: Lista, a: f32 }
+    Filtro { texto: str }
+    Buscar { texto: str }
+    Encontrada { id: str }
+    EnfocarFiltro
+    Escape
+    Grabar
+    PedirDescartar
+    Confirmar
+    Procesar { id: str }
+    AbrirNota
+    Nombre { ix: u64, texto: str }
+    Nombrar { ix: u64 }
+    EnfocarVoz { ix: u64 }
+    Descargar { variante: str }
+    Usar { variante: str }
+    PedirBorrar { variante: str, nombre: str }
+    Progreso { hechos: u64, total: u64 }
+    Hecho { r: Respuesta }
+    QuitarAviso
+}
+
+/// Un renglón de la barra lateral: el título de un día o una reunión.
+@derive(Copy, Eq)
+pub enum Fila { Dia { ficha: u64 }, Reunion { ficha: u64 } }
+
+pub struct Descarga { pub variante: str, pub hechos: u64 = 0, pub total: u64 = 0 }
+
+pub struct Panel {
+    pub oscuro: bool = true
+    pub vista: Vista = .Reuniones
+    pub ahora_ms: u64 = 0
+
+    pub cargada: bool = false
+    pub error_lista: str = ""
+    pub fichas: Vec<Ficha> = []
+    pub filtro: str = ""
+    pub buscando: bool = false
+    /// Reuniones cuya transcripción contiene el filtro.
+    pub encontradas: Set<str>
+    pub filas: Vec<Fila> = []
+    pub lista: ui.VList
+
+    pub elegida: str = ""
+    pub transcripcion: Option<nucleo.Transcripcion> = .None
+    pub error_detalle: str = ""
+    pub nota: str = ""
+    /// Renglón 0: las voces por nombrar. El resto, un tramo cada uno.
+    pub detalle: ui.VList
+    /// Lo escrito en el campo de cada persona.
+    pub nombres: Vec<str> = []
+    /// Hasta medir los renglones del final no se sabe dónde acaba.
+    pub al_final: bool = false
+    /// Dónde estaba la lista al coger su barra.
+    pub asida: i64 = 0
+
+    pub servicio: Servicio
+    pub error_servicio: str = ""
+    pub latidos: u64 = 0
+
+    pub modelos: Vec<Modelo> = []
+    pub modelos_leidos: bool = false
+    pub error_modelos: str = ""
+    pub descarga: Option<Descarga> = .None
+
+    pub dialogo: Dialogo = .Ninguno
+    pub aviso: str = ""
+    /// Tareas en marcha: su botón espera.
+    pub ocupado: Vec<Tarea> = []
+    pub pedidos: Vec<Pedido> = []
+    /// Hay algún proceso por atender.
+    pub sondeo: bool = false
+}
+
+const ALTO_DIA: f32 = 34.0
+const ALTO_REUNION: f32 = 56.0
+
+/// Alto de la ventana antes de medirla: el primer cuadro pinta de más y el segundo ya lo sabe.
+priv const ALTO_INICIAL: f32 = 800.0
+
+priv fn lista_de(altos: Vec<f32>, vista: f32) -> ui.VList {
+    let unidades = [ui.engine.units(h) for h in altos]
+    let cabezas: Vec<bool> = [false for _h in altos]
+    ui.VList.from(altos.len() + 1, 0, unidades, cabezas, vista, 60.0)
+}
+
+pub fn Panel.nuevo(oscuro: bool) -> Panel {
+    Panel {
+        oscuro
+        encontradas: Set.new()
+        servicio: Servicio {}
+        lista: lista_de([], ALTO_INICIAL)
+        detalle: lista_de([], ALTO_INICIAL)
+        pedidos: [.Refrescar, orden_estado()]
+    }
+}
+
+priv fn orden_estado() -> Pedido { .Oido { tarea: .Estado, args: ["estado", "--json"] } }
+priv fn orden_modelos() -> Pedido { .Oido { tarea: .Modelos, args: ["modelos", "listar", "--json"] } }
+
+pub fn Panel.haciendo(s: Panel, t: Tarea) -> bool { s.ocupado.contains(t) }
+
+priv fn pedir(mut s: Panel, tarea: Tarea, args: Vec<str>) {
+    if s.ocupado.contains(tarea) { return }
+    s.ocupado.push(tarea.clone())
+    s.aviso = ""
+    s.pedidos.push(.Oido { tarea: tarea.clone(), args: args.clone() })
+}
+
+pub fn Panel.ficha(s: Panel) -> Option<view Ficha> {
+    for i in 0..s.fichas.len() { if s.fichas[i].r.id == s.elegida { return s.fichas.get_view(i) } }
+    .None
+}
+
+/// Una voz con perfil y sin nombre seguro.
+pub fn sin_nombre(p: nucleo.Persona) -> bool {
+    !p.voz.is_empty() && (p.dudosa || p.nombre.is_empty() || p.nombre.starts_with("Persona "))
+}
+
+/// Los nombres llegan a la línea de comandos: no pueden parecer una opción.
+pub fn nombre_valido(n: str) -> bool {
+    let t = n.trim()
+    !t.is_empty() && t.len() <= 80 && !t.starts_with("-")
+}
+
+priv fn mostrar(s: Panel, f: Ficha, aguja: str) -> bool {
+    aguja.is_empty() || plegar(f.titulo).contains(aguja) || plegar(f.dia).contains(aguja) || s.encontradas.contains(f.r.id)
+}
+
+/// Rehace los renglones de la barra lateral con el filtro, sin mover lo que se ve.
+fn agrupar(mut s: Panel) {
+    let aguja = plegar(s.filtro.trim())
+    let filas: Vec<Fila> = []
+    let altos: Vec<f32> = []
+    let dia = ""
+    for i in 0..s.fichas.len() {
+        let f = s.fichas[i]
+        if !mostrar(s, f, aguja) { continue }
+        if f.dia != dia {
+            filas.push(.Dia { ficha: i })
+            altos.push(ALTO_DIA)
+            dia = f.dia.clone()
+        }
+        filas.push(.Reunion { ficha: i })
+        altos.push(ALTO_REUNION)
+    }
+    if filas == s.filas { return }
+    let y = s.lista.offset()
+    let nueva = lista_de(altos, ui.engine.points(s.lista.view))
+    let _ = nueva.scroll_to(y)
+    s.lista = move nueva
+    s.filas = move filas
+}
+
+priv fn elegir(mut s: Panel, id: str) {
+    s.elegida = id.clone()
+    s.transcripcion = .None
+    s.error_detalle = ""
+    s.nota = ""
+    s.nombres = []
+    s.al_final = false
+    s.detalle = lista_de([], ui.engine.points(s.detalle.view))
+    s.pedidos.push(.Abrir)
+}
+
+/// Desplaza la barra lateral lo justo para ver la reunión elegida.
+priv fn asomar(mut s: Panel) {
+    for i in 0..s.filas.len() {
+        if s.filas[i] is .Reunion(f) && s.fichas[f].r.id == s.elegida {
+            let arriba = s.lista.rows.top(i)
+            let abajo = arriba + s.lista.rows.height(i)
+            if arriba < s.lista.offset() { let _ = s.lista.scroll_to(arriba) }
+            else if abajo > s.lista.offset() + s.lista.view { let _ = s.lista.scroll_to(abajo - s.lista.view) }
+            return
+        }
+    }
+}
+
+priv fn mover(mut s: Panel, pasos: i64) {
+    let ids: Vec<u64> = []
+    let actual: i64 = -1
+    for x in s.filas {
+        if x is .Reunion(f) {
+            if s.fichas[f].r.id == s.elegida { actual = ids.len().to_i64() }
+            ids.push(f)
+        }
+    }
+    if ids.is_empty() { return }
+    let a = if actual < 0 { 0 } else { std.num.clamp(actual + pasos, 0, ids.len().to_i64() - 1) }
+    if a == actual { return }
+    let id = s.fichas[ids[a.to_u64()]].r.id.clone()
+    elegir(mut s, id)
+    asomar(mut s)
+}
+
+/// Lo leído del disco. Conserva la elegida y el sitio.
+pub fn Panel.poner_fichas(mut s: Panel, move fichas: Vec<Ficha>) {
+    s.fichas = move fichas
+    s.cargada = true
+    s.error_lista = ""
+    // Los índices de `filas` ya no valen.
+    s.filas = []
+    agrupar(mut s)
+    if s.ficha() is .Some(_) { s.pedidos.push(.Abrir) }
+    else if s.fichas.is_empty() { s.elegida = ""; s.transcripcion = .None }
+    else { let id = s.fichas[0].r.id.clone(); elegir(mut s, id) }
+}
+
+/// Alto probable de un tramo; la pantalla lo corrige al pintarlo.
+priv fn alto_tramo(t: nucleo.Tramo) -> f32 { 34.0 + 22.0 * (t.texto.len() / 80).to_f32() }
+
+pub fn Panel.poner_transcripcion(mut s: Panel, move t: Option<nucleo.Transcripcion>, error: str, nota: str) {
+    s.nota = nota.clone()
+    s.error_detalle = error.clone()
+    if s.transcripcion == t { return }
+    let tramos = match t { .Some(x) => x.tramos.len(), .None => 0 }
+    // Al nombrar una voz cambian los nombres, no los renglones: se sigue leyendo donde se estaba.
+    if tramos + 1 != s.detalle.len() {
+        let altos: Vec<f32> = [16.0]
+        if t is .Some(x) { for r in x.tramos { altos.push(alto_tramo(r)) } }
+        s.detalle = lista_de(altos, ui.engine.points(s.detalle.view))
+    }
+    let nombres: Vec<str> = []
+    if t is .Some(x) {
+        for i in 0..x.personas.len() {
+            let p = x.personas[i]
+            let escrito = s.nombres.get_cloned(i) ?? ""
+            nombres.push(if !sin_nombre(p) { "" } else if !escrito.is_empty() { escrito } else if p.dudosa { p.nombre.replace("(?)", "").trim() } else { "" })
+        }
+    }
+    s.nombres = move nombres
+    s.transcripcion = move t
+}
+
+priv fn primera_linea(s: str) -> str {
+    for l in s.lines() { if !l.trim().is_empty() { return l.trim() } }
+    ""
+}
+
+priv fn recibir(mut s: Panel, r: Respuesta) {
+    s.ocupado.retain { t => t != r.tarea }
+    let causa = primera_linea(r.error)
+    match r.tarea {
+        // `oido estado` sale con 1 si no graba: lo que cuenta es su respuesta.
+        .Estado => match leer_estado(r.salida) {
+            .Some(e) => { s.servicio = e.clone(); s.error_servicio = "" }
+            .None => { s.servicio = Servicio {}; s.error_servicio = if causa.is_empty() { "el servicio no responde" } else { causa } }
+        }
+        .Modelos => {
+            s.modelos_leidos = true
+            match leer_modelos(r.salida) {
+                .Some(m) if r.bien => { s.modelos = m.clone(); s.error_modelos = "" }
+                _ => s.error_modelos = if causa.is_empty() { "La respuesta de oido no se entiende." } else { causa }
+            }
+        }
+        .Buscar => s.buscando = false
+        .Tema => { if r.bien { s.oscuro = !r.salida.contains("light") && !r.salida.contains("default") } }
+        .Grabadora | .Reunion(_) => {
+            if !r.bien { s.aviso = if causa.is_empty() { "oido no pudo hacerlo y no dijo por qué." } else { causa } }
+            s.pedidos.push(orden_estado())
+            s.pedidos.push(.Refrescar)
+        }
+        .Descarga | .CambiarModelo => {
+            if r.tarea is .Descarga { s.descarga = .None }
+            if !r.bien { s.aviso = if causa.is_empty() { "oido no pudo hacerlo y no dijo por qué." } else { causa } }
+            s.pedidos.push(orden_modelos())
+        }
+    }
+}
+
+/// Mientras se graba no hay nada que transcribir.
+pub fn se_procesa(estado: str) -> bool { estado != "grabando" }
+
+pub const ID_FILTRO: [str; 6] = ["todo", "raiz", "cuerpo", "barra", "busca", "filtro"]
+pub const ID_CANCELAR: [str; 5] = ["todo", "dialogo", "caja", "botones", "cancelar"]
+
+fn id_de(camino: [str]) -> ui.Id {
+    let id = ui.key(camino[0])
+    for i in 1..camino.len() { id = id.child(camino[i]) }
+    id
+}
+
+fn id_voz(ix: u64) -> ui.Id {
+    id_de(["todo", "raiz", "cuerpo", "detalle", "marco", "tramos"]).index(0).child("voces").index(ix).child("pone").child("campo")
+}
+
+pub fn on(mut s: Panel, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Nada => {}
+        .Latido => {
+            s.latidos += 1
+            s.pedidos.push(.Refrescar)
+            // Cada 2 s si algo está en marcha; en reposo, un proceso cada 10 s.
+            if s.servicio.grabando || !s.servicio.procesando.is_empty() || !s.servicio.conocido || s.latidos % 5 == 0 { s.pedidos.push(orden_estado()) }
+        }
+        .Ventana(enfocada) => { if enfocada { s.pedidos.push(.Tema) } }
+        .Cerrar => cmds.quit()
+        .Ver(vista) => {
+            s.vista = vista
+            if vista is .Modelos { s.pedidos.push(orden_modelos()) }
+        }
+        .Elegir(id) => { if id != s.elegida { elegir(mut s, id) } }
+        .Mover(pasos) => { if s.vista is .Reuniones { mover(mut s, pasos) } }
+        .Rodar { lista, dy } => match lista {
+            .Reuniones => { let _ = s.lista.scroll_by(dy) }
+            .Detalle => { s.al_final = false; let _ = s.detalle.scroll_by(dy) }
+        }
+        .Ir { lista, a } => match lista {
+            .Reuniones => { let _ = s.lista.scroll_to(parte(s.lista, a)) }
+            .Detalle => { s.al_final = a >= 1.0; let _ = s.detalle.scroll_to(parte(s.detalle, a)) }
+        }
+        .Asir(lista) => s.asida = if lista is .Reuniones { s.lista.offset() } else { s.detalle.offset() }
+        .Arrastrar { lista, a } => {
+            s.al_final = false
+            match lista {
+                .Reuniones => { let _ = s.lista.scroll_to(s.asida + parte(s.lista, a)) }
+                .Detalle => { let _ = s.detalle.scroll_to(s.asida + parte(s.detalle, a)) }
+            }
+        }
+        .Filtro(texto) => {
+            s.filtro = texto.clone()
+            s.encontradas = Set.new()
+            s.buscando = false
+            agrupar(mut s)
+            // Con una letra saldría casi todo: solo se miran los nombres.
+            if texto.trim().len() > 1 { cmds.after(std.time.millis(250), .Buscar(texto)) }
+            else { s.pedidos.push(.Buscar("")) }
+        }
+        .Buscar(texto) => {
+            if texto == s.filtro {
+                s.buscando = true
+                s.pedidos.push(.Buscar(plegar(texto.trim())))
+            }
+        }
+        .Encontrada(id) => { if s.buscando { let _ = s.encontradas.insert(id); agrupar(mut s) } }
+        .EnfocarFiltro => { s.vista = .Reuniones; cmds.focus(id_de(ID_FILTRO)) }
+        .Escape => {
+            if !(s.dialogo is .Ninguno) { s.dialogo = .Ninguno }
+            else if !s.aviso.is_empty() { s.aviso = "" }
+            else if !s.filtro.is_empty() { cmds.send(.Filtro("")) }
+        }
+        .Grabar => pedir(mut s, .Grabadora, [])
+        .PedirDescartar => { s.dialogo = .Descartar; cmds.focus(id_de(ID_CANCELAR)) }
+        .Confirmar => {
+            match s.dialogo {
+                .Ninguno => {}
+                // Si terminó mientras se decidía, ya no hay nada que descartar.
+                .Descartar => { if s.servicio.grabando { pedir(mut s, .Grabadora, ["descartar"]) } }
+                .BorrarModelo { variante, .. } => { let v = variante.clone(); pedir(mut s, .CambiarModelo, ["modelos", "borrar", v]) }
+            }
+            s.dialogo = .Ninguno
+        }
+        .Procesar(id) => pedir(mut s, .Reunion(id.clone()), ["procesar", id])
+        .AbrirNota => { if !s.nota.is_empty() { let ruta = s.nota.clone(); s.pedidos.push(.Nota(ruta)) } }
+        .Nombre { ix, texto } => { if ix < s.nombres.len() { s.nombres[ix] = texto } }
+        .Nombrar(ix) => {
+            let .Some(t) = s.transcripcion else { return }
+            if ix >= t.personas.len() || ix >= s.nombres.len() || !nombre_valido(s.nombres[ix]) { return }
+            let voz = t.personas[ix].voz.clone()
+            let nombre = s.nombres[ix].trim()
+            let id = s.elegida.clone()
+            pedir(mut s, .Reunion(id), ["voces", "nombrar", voz, nombre])
+        }
+        .EnfocarVoz(ix) => { let _ = s.detalle.scroll_to(0); cmds.focus(id_voz(ix)) }
+        .Descargar(variante) => {
+            if s.descarga is .None {
+                pedir(mut s, .Descarga, ["modelos", "descargar", variante.clone()])
+                s.descarga = .Some(Descarga { variante })
+            }
+        }
+        .Usar(variante) => pedir(mut s, .CambiarModelo, ["modelos", "usar", variante])
+        .PedirBorrar { variante, nombre } => { s.dialogo = .BorrarModelo { variante, nombre }; cmds.focus(id_de(ID_CANCELAR)) }
+        .Progreso { hechos, total } => { if s.descarga is .Some(d) { s.descarga = .Some(Descarga { variante: d.variante.clone(), hechos, total }) } }
+        .Hecho(r) => recibir(mut s, r)
+        .QuitarAviso => s.aviso = ""
+    }
+}
+
+priv fn parte(l: ui.VList, a: f32) -> i64 {
+    let resto = l.rows.total() - l.view
+    if resto <= 0 { 0 } else { (resto.to_f64() * a.to_f64()).to_i64() }
+}
+
+/// Apunta el alto real de lo pintado. Da `true` si hay que volver a pintar.
+pub fn Panel.medir(mut s: Panel, w: ui.Scene<Msg>) -> bool {
+    let otra = medir_lista(mut s.lista, w, id_de(["todo", "raiz", "cuerpo", "barra", "marco", "filas"]))
+    if medir_lista(mut s.detalle, w, id_de(["todo", "raiz", "cuerpo", "detalle", "marco", "tramos"])) { otra = true }
+    if s.al_final && s.detalle.scroll_to(std.i64.MAX) { otra = true }
+    otra
+}
+
+priv fn medir_lista(mut l: ui.VList, w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(nodo) = w.slab.v.decl.find(id) else { return false }
+    let alto = ui.engine.units(w.slab.laid.target[nodo.to_u64()].h)
+    let cambio = alto != l.view
+    l.view = alto
+    let _ = l.measured(w.slab.v.decl, w.slab.laid, nodo)
+    // Una ventana más alta puede dejar hueco al final.
+    if cambio { let y = l.offset(); let _ = l.scroll_to(y) }
+    cambio
+}

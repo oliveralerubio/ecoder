@@ -1,0 +1,69 @@
+/// Datos inventados para las pruebas y las capturas.
+namespace panel
+
+/// 2026-01-30 15:00 UTC.
+const AHORA: u64 = 1_769_785_200_000
+
+const FRASES: [str; 8] = [
+    "Buenos días a todos. Hoy quiero cerrar el calendario del huerto y repartir las tareas de la semana.",
+    "Yo puedo encargarme del riego los martes y los jueves.",
+    "Perfecto. Falta decidir qué plantamos en la parte de atrás, que ahora mismo no tiene nada y le da el sol casi toda la tarde, así que habría que elegir algo que aguante bien el calor.",
+    "Tomates y albahaca. El año pasado fue lo que mejor salió.",
+    "Vale.",
+    "¿Y las semillas? Creo que quedaban dos sobres en el cobertizo, pero habría que mirar si siguen en buen estado.",
+    "Las reviso esta tarde y os escribo con lo que encuentre.",
+    "Entonces quedamos así: riego martes y jueves, semillas hoy, y el sábado plantamos entre todos.",
+]
+
+fn reunion_de(id: str, estado: str, nombre: str, hace_min: u64, dura_min: u64) -> nucleo.Reunion {
+    nucleo.Reunion { id: id.clone(), estado: estado.clone(), nombre: nombre.clone(), inicio_ms: AHORA - hace_min * 60_000, duracion_ms: dura_min * 60_000 }
+}
+
+fn transcripcion_de(tramos: u64) -> nucleo.Transcripcion {
+    let orden: [str; 8] = ["p1", "yo", "p1", "p2", "yo", "p3", "yo", "p1"]
+    let lista: Vec<nucleo.Tramo> = []
+    for i in 0..tramos {
+        let ini = 4000 + i * 5200
+        lista.push(nucleo.Tramo { persona: orden[i % 8].clone(), inicio_ms: ini, fin_ms: ini + 5000, texto: FRASES[i % 8].clone(), palabras: [] })
+    }
+    nucleo.Transcripcion {
+        motor: "local", modelo: "cohere-transcribe-2.0"
+        personas: [
+            nucleo.Persona { id: "yo", nombre: "Yo", origen: "mic" }
+            nucleo.Persona { id: "p1", nombre: "Clara", voz: "v_01" }
+            nucleo.Persona { id: "p2", nombre: "Bruno (?)", voz: "v_02", dudosa: true }
+            nucleo.Persona { id: "p3", nombre: "Persona 1", voz: "v_03" }
+        ]
+        tramos: move lista
+    }
+}
+
+fn reuniones_de_ejemplo() -> Vec<nucleo.Reunion> {
+    [
+        reunion_de("r9", "grabada", "Videollamada", 25, 18)
+        reunion_de("r8", "resumida", "Reunión del huerto", 180, 52)
+        reunion_de("r7", "transcrita", "", 330, 9)
+        nucleo.Reunion { paso: "transcribir", error: "Falta memoria en la GPU: hacen falta 2,6 GB y quedan 1,1 GB libres.", ..reunion_de("r6", "fallida", "Club de lectura", 1500, 74) }
+        reunion_de("r5", "resumida", "Comunidad de vecinos: presupuesto de la fachada y turnos", 1700, 131)
+        reunion_de("r4", "resumida", "Clase de italiano", 4300, 60)
+        reunion_de("r3", "resumida", "Ensayo del coro", 5900, 95)
+        reunion_de("r2", "transcrita", "", 8800, 4)
+        reunion_de("r1", "resumida", "Reunión del huerto", 43000, 48)
+    ]
+}
+
+fn panel_de_ejemplo() -> Panel needs { std.sys.Clock } {
+    let s = Panel.nuevo(true)
+    s.ahora_ms = AHORA
+    s.servicio = Servicio { conocido: true }
+    s.poner_fichas([Ficha.de(r, AHORA) for r in reuniones_de_ejemplo()])
+    s.pedidos = []
+    s
+}
+
+const JSON_MODELOS: str = """
+    [{"variante":"cohere-transcribe-2.0/Q8_0","nombre":"Cohere Transcribe 2.0","tamano":2350000000,"instalado":true,"en_uso":true,"idiomas":["es","en","fr","de","it"],"licencia":"Apache 2.0","palabras":true,"vocabulario":false},
+     {"variante":"parakeet-tdt-0.6b-v3/Q8_0","nombre":"Parakeet TDT 0.6B v3","tamano":640000000,"instalado":true,"en_uso":false,"idiomas":25,"licencia":"CC BY 4.0","palabras":true,"vocabulario":true},
+     {"variante":"whisper-large-v3/Q8_0","nombre":"Whisper Large v3","tamano":"1,6 GB","instalado":false,"en_uso":false,"idiomas":"99 idiomas","licencia":"MIT","palabras":true,"vocabulario":true},
+     {"variante":"cohere-transcribe-2.0-nano/Q8_0","nombre":"Cohere Transcribe 2.0 Nano","tamano":528000000,"instalado":false,"en_uso":false,"idiomas":["es","en"],"licencia":"Apache 2.0","palabras":false,"vocabulario":false}]
+    """

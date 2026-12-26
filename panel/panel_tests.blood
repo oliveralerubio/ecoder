@@ -1,0 +1,227 @@
+namespace panel
+
+priv fn on_p(mut s: Panel, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move m, mut cmds)
+    move cmds
+}
+
+priv fn hacer(mut s: Panel, move m: Msg) { let _ = on_p(mut s, move m, ui.Cmds.new()) }
+
+priv struct Sala { e: ui.Scene<Msg>, sh: ui.FakeShell }
+
+priv fn sala(mut s: Panel, w: f32, h: f32) -> Sala {
+    let x = Sala { e: ui.Scene.open<Msg>(1024, w, h), sh: ui.FakeShell {} }
+    pintar(mut x, mut s)
+    x
+}
+
+/// Como la ventana: pinta y mide hasta que los altos cuadran.
+priv fn pintar(mut x: Sala, mut s: Panel) {
+    for _i in 0..4u64 {
+        x.e.invalidate()
+        let _ = x.e.step_with(s, mut x.sh, ui.OutlineText {}, dibujar)
+        let _ = s.medir(x.e)
+    }
+}
+
+priv fn pulsar(mut x: Sala, mut s: Panel, camino: [str]) {
+    x.e.input_with(mut s, .Activate { id: id_de(camino) }, dibujar, on_p)
+    pintar(mut x, mut s)
+}
+
+priv fn pide(s: Panel, args: Vec<str>) -> bool {
+    for p in s.pedidos { if p is .Oido { args: a, .. } && a == args { return true } }
+    false
+}
+
+priv fn ejemplo() -> Panel { provide { std.sys.Clock.Fixed } { panel_de_ejemplo() } }
+
+priv fn abierto(tramos: u64) -> Panel {
+    let s = ejemplo()
+    hacer(mut s, .Elegir("r8"))
+    s.poner_transcripcion(.Some(transcripcion_de(tramos)), "", "/n.md")
+    s.pedidos = []
+    s
+}
+
+test "grabar, terminar y descartar con confirmación" {
+    let s = ejemplo()
+    let x = sala(mut s, 720.0, 480.0)
+    pulsar(mut x, mut s, ["todo", "raiz", "cabecera", "grabar"])
+    assert pide(s, [])
+    // Mientras oido responde, otro clic no lanza otra orden.
+    s.pedidos = []
+    pulsar(mut x, mut s, ["todo", "raiz", "cabecera", "grabar"])
+    assert s.pedidos.is_empty()
+    hacer(mut s, .Hecho(Respuesta { tarea: .Grabadora, bien: true, salida: "", error: "" }))
+    hacer(mut s, .Hecho(Respuesta { tarea: .Estado, bien: true, salida: "{\"grabando\":true,\"id\":\"x\",\"nombre\":\"Zoom\",\"inicio_ms\":5,\"procesando\":\"\"}", error: "" }))
+    assert s.servicio.grabando
+    pintar(mut x, mut s)
+    s.pedidos = []
+    pulsar(mut x, mut s, ["todo", "raiz", "cabecera", "descartar"])
+    assert s.dialogo is .Descartar && s.pedidos.is_empty()
+    assert x.e.focused() == id_de(ID_CANCELAR)
+    x.e.input_with(mut s, .Key { key: .Escape }, dibujar, on_p)
+    pintar(mut x, mut s)
+    assert s.dialogo is .Ninguno && s.pedidos.is_empty()
+    pulsar(mut x, mut s, ["todo", "raiz", "cabecera", "descartar"])
+    pulsar(mut x, mut s, ["todo", "dialogo", "caja", "botones", "confirmar"])
+    assert pide(s, ["descartar"])
+}
+
+test "una respuesta fallida se dice y deja repetir" {
+    let s = ejemplo()
+    hacer(mut s, .Procesar("r8"))
+    hacer(mut s, .Hecho(Respuesta { tarea: .Reunion("r8"), bien: false, salida: "", error: "\nno queda audio\nmás" }))
+    assert s.aviso == "no queda audio" && !s.haciendo(.Reunion("r8"))
+    hacer(mut s, .Hecho(Respuesta { tarea: .Estado, bien: false, salida: "basura", error: "no arranca" }))
+    assert !s.servicio.conocido && s.error_servicio == "no arranca"
+}
+
+test "nombrar una voz escribiendo y con Intro" {
+    let s = abierto(20)
+    let x = sala(mut s, 720.0, 480.0)
+    assert s.nombres[2] == "Bruno"
+    x.e.input_with(mut s, .Focus { id: id_voz(3) }, dibujar, on_p)
+    x.e.input_with(mut s, .Commit { text: "Elena" }, dibujar, on_p)
+    pintar(mut x, mut s)
+    assert s.nombres[3] == "Elena"
+    x.e.input_with(mut s, .Key { key: .Enter }, dibujar, on_p)
+    assert pide(s, ["voces", "nombrar", "v_03", "Elena"])
+    assert !nombre_valido("--borrar") && !nombre_valido("  ")
+}
+
+test "solo se declara lo que se ve de una reunión de dos horas y de cientos de reuniones" {
+    let s = abierto(3000)
+    let muchas: Vec<Ficha> = []
+    provide { std.sys.Clock.Fixed } {
+        for i in 0..800u64 { muchas.push(Ficha.de(reunion_de("r${i}", "resumida", "Reunión $i", i * 700, 30), AHORA)) }
+    }
+    s.poner_fichas(muchas)
+    let x = sala(mut s, 1280.0, 800.0)
+    assert x.e.node_count() < 500
+    x.e.input_with(mut s, .Key { key: .End }, dibujar, on_p)
+    pintar(mut x, mut s)
+    assert s.detalle.shown().end == 3001
+    // El último renglón queda entero dentro de la ventana.
+    let ultimo = x.e.rect_of(id_de(["todo", "raiz", "cuerpo", "detalle", "marco", "tramos"]).index(3000))
+    assert ultimo is .Some(r) && r.y + r.h <= 801.0
+    x.e.input_with(mut s, .Key { key: .Home }, dibujar, on_p)
+    pintar(mut x, mut s)
+    assert s.detalle.offset() == 0
+    x.e.input_with(mut s, .Wheel { x: 100.0, y: 400.0, dy: 300.0 }, dibujar, on_p)
+    assert s.lista.offset() == ui.engine.units(300.0) && s.detalle.offset() == 0
+}
+
+test "las flechas cambian de reunión y la dejan a la vista" {
+    let s = ejemplo()
+    let x = sala(mut s, 720.0, 480.0)
+    assert s.elegida == "r9"
+    for _i in 0..8u64 { x.e.input_with(mut s, .Key { key: .Down }, dibujar, on_p); pintar(mut x, mut s) }
+    assert s.elegida == "r1" && s.lista.offset() > 0
+    hacer(mut s, .Mover(1))
+    assert s.elegida == "r1"
+}
+
+test "buscar mira nombres sin acentos y añade lo hallado en las transcripciones" {
+    let s = ejemplo()
+    hacer(mut s, .Filtro("REUNION del"))
+    assert s.filas.len() == 4
+    hacer(mut s, .Filtro("albahaca"))
+    assert s.filas.is_empty()
+    hacer(mut s, .Buscar("albahaca"))
+    hacer(mut s, .Encontrada("r4"))
+    assert s.filas.len() == 2
+    hacer(mut s, .Filtro(""))
+    // Una respuesta tardía de la búsqueda anterior no cuenta.
+    hacer(mut s, .Encontrada("r3"))
+    assert s.encontradas.is_empty() && s.filas.len() == 9 + 6
+    assert dice(transcripcion_de(8), "albahaca") && !dice(transcripcion_de(8), "fagot")
+}
+
+test "modelos: descargar con progreso, usar y borrar" {
+    let s = ejemplo()
+    hacer(mut s, .Ver(.Modelos))
+    hacer(mut s, .Hecho(Respuesta { tarea: .Modelos, bien: true, salida: JSON_MODELOS, error: "" }))
+    assert s.modelos.len() == 4 && s.modelos[0].en_uso && s.modelos[0].tamano == "2,4 GB"
+    let x = sala(mut s, 720.0, 480.0)
+    let fuera = id_de(["todo", "raiz", "modelos", "ancho", "fuera"])
+    x.e.input_with(mut s, .Activate { id: fuera.index(2).child("fila").child("bajar") }, dibujar, on_p)
+    assert pide(s, ["modelos", "descargar", "whisper-large-v3/Q8_0"])
+    hacer(mut s, .Progreso { hechos: 5, total: 10 })
+    assert s.descarga is .Some(d) && d.hechos == 5
+    pintar(mut x, mut s)
+    hacer(mut s, .Hecho(Respuesta { tarea: .Descarga, bien: false, salida: "", error: "sin red" }))
+    assert s.descarga is .None && s.aviso == "sin red"
+    hacer(mut s, .PedirBorrar { variante: "p", nombre: "P" })
+    hacer(mut s, .Confirmar)
+    assert pide(s, ["modelos", "borrar", "p"])
+}
+
+test "lo que responde oido se valida" {
+    assert leer_estado("") is .None && leer_estado("[]") is .None && leer_estado("{\"grabando\":1}") is .None
+    assert leer_modelos("{}") is .None && leer_modelos("[{\"nombre\":\"x\"}]") is .None
+    assert leer_progreso("{\"hechos\":1,\"total\":4}\n{\"hechos\":2,\"total\":4}\n") == .Some((2, 4))
+    assert leer_progreso("Descargando") is .None
+}
+
+test "el disco: orden, nota y huella" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let r = nucleo.Rutas { datos: "/d", config: "/c", ejecucion: "/x" }
+        assert leer_fichas(r, AHORA)?.is_empty()
+        for m in reuniones_de_ejemplo() { nucleo.carpeta_privada(r.reunion(m.id))?; m.guardar(r)? }
+        // Una fecha imposible no puede tumbar la ventana.
+        nucleo.carpeta_privada(r.reunion("raro"))?
+        reunion_de("raro", "grabada", "", 0, 1).guardar(r)?
+        nucleo.Reunion { id: "raro", estado: "grabada", inicio_ms: std.u64.MAX, duracion_ms: std.u64.MAX }.guardar(r)?
+        let f = leer_fichas(r, AHORA)?
+        assert f.len() == 10 && f[0].r.id == "raro" && f[1].r.id == "r9" && f[1].dia == "Hoy"
+        assert leer_nota(r, "r8") == ""
+        nucleo.guardar("${r.reunion("r8")}/resumen.json", "{\"nota\":\"/a b.md\"}")?
+        assert leer_nota(r, "r8") == "/a b.md"
+    }
+    assert enlace_obsidian("/a ñ&.md") == "obsidian://open?path=%2Fa%20%C3%B1%26.md"
+}
+
+priv fn hasta_acabar(mut p: Procesos) -> Vec<Msg> needs { std.sys.Process, std.sys.Clock } {
+    let todos: Vec<Msg> = []
+    for _i in 0..500u64 {
+        for m in move p.atender() { todos.push(move m) }
+        if !p.hay() { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    todos
+}
+
+test "los comandos van en segundo plano y su progreso llega entero" {
+    provide { std.sys.Host } {
+        let p = Procesos { vivos: Vec.new_linear<Proceso>(), oido: "/bin/sh", yo: "/no/existe" }
+        defer Procesos.cerrar(move p)
+        let antes = std.sys.Clock.now()
+        assert p.oido(.Descarga, ["-c", "sleep 0.3; echo '{\"hechos\":3,\"total\":9}'; echo mal >&2; exit 4"]) is .None
+        assert std.sys.Clock.now() - antes < 200_000_000
+        assert p.atender().is_empty() && p.hay()
+        let m = hasta_acabar(mut p)
+        assert m.len() == 2 && m[0] is .Progreso { hechos: 3, total: 9 }
+        assert m[1] is .Hecho(r) && !r.bien && r.error == "mal\n"
+        let q = Procesos { vivos: Vec.new_linear<Proceso>(), oido: "/no/existe", yo: "" }
+        defer Procesos.cerrar(move q)
+        assert q.oido(.Estado, []) is .Some(r) && r.error.contains("no encuentro el programa")
+    }
+}
+
+priv fn contraste(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (ui.engine.lin_y(a) + 0.05, ui.engine.lin_y(b) + 0.05)
+    if x > y { x / y } else { y / x }
+}
+
+test "todo el texto tiene contraste AA en claro y en oscuro" {
+    for oscuro in [true, false] {
+        let t = Tinta.de(oscuro)
+        for f in [t.fondo, t.barra, t.alta, t.elegida] {
+            for c in [t.texto, t.suave, t.acento, t.rojo, t.ambar] { assert contraste(c, f) >= 4.5 }
+        }
+        for c in t.voces { assert contraste(c, t.fondo) >= 4.5 && contraste(c, t.alta) >= 4.5 }
+        assert contraste(t.sobre_acento, t.acento) >= 4.5 && contraste(t.sobre_rojo, t.rojo) >= 4.5
+    }
+}

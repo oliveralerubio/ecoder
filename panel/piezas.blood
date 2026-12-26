@@ -1,0 +1,150 @@
+/// Colores, letras y piezas que comparten las vistas.
+namespace panel
+
+const SANS: u8 = 16
+const MEDIA: u8 = 17
+const GRUESA: u8 = 18
+/// Cifras del mismo ancho: los tiempos no bailan.
+const CIFRA: u8 = 19
+
+pub struct Tinta {
+    pub fondo: ui.Color
+    pub barra: ui.Color
+    pub alta: ui.Color
+    pub linea: ui.Color
+    pub texto: ui.Color
+    pub suave: ui.Color
+    pub acento: ui.Color
+    pub sobre_acento: ui.Color
+    pub elegida: ui.Color
+    pub rojo: ui.Color
+    pub sobre_rojo: ui.Color
+    pub ambar: ui.Color
+    pub voces: [ui.Color; 6]
+}
+
+priv fn c(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// Todo texto sobre `fondo`, `barra`, `alta` y `elegida` pasa de 4,5:1 (lo comprueba una prueba).
+pub fn Tinta.de(oscuro: bool) -> Tinta {
+    if oscuro {
+        Tinta {
+            fondo: c(0x141816), barra: c(0x0f1211), alta: c(0x1f2522), linea: c(0x2c3430)
+            texto: c(0xe9ede8), suave: c(0x9ca8a1), acento: c(0x8fd0a5), sobre_acento: c(0x0d2015), elegida: c(0x223029)
+            rojo: c(0xff8370), sobre_rojo: c(0x2b0904), ambar: c(0xe8b45c)
+            voces: [c(0x8fd0a5), c(0x8dbdf0), c(0xe9b872), c(0xd7a5e6), c(0xf0a08c), c(0x7fd0d0)]
+        }
+    } else {
+        Tinta {
+            fondo: c(0xfbfcfa), barra: c(0xf0f3ef), alta: c(0xe7ece7), linea: c(0xd3dad4)
+            texto: c(0x17201b), suave: c(0x505d55), acento: c(0x1b673c), sobre_acento: c(0xffffff), elegida: c(0xd8e8dd)
+            rojo: c(0xab2917), sobre_rojo: c(0xffffff), ambar: c(0x7c4f00)
+            voces: [c(0x1b673c), c(0x1d5794), c(0x7c4f00), c(0x7a3a91), c(0xa0361f), c(0x0c6266)]
+        }
+    }
+}
+
+fn letra(pt: f32, cara: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(pt, cara), color: .Some(color) } }
+
+fn vacio() -> ui.Insets { ui.Insets.zero() }
+
+/// Una sola línea: lo que no cabe acaba en «…».
+fn linea(mut v: ui.View<Msg>, clave: str, texto: str, pt: f32, cara: u8, color: ui.Color) {
+    let st = v.style(letra(pt, cara, color))
+    v.text_box(clave, texto, .Fill, .Fixed(std.f32.round(pt * 1.45)), st)
+}
+
+fn texto(mut v: ui.View<Msg>, clave: str, t: str, pt: f32, cara: u8, color: ui.Color) {
+    // Sin `line_height`: en Linux `ui` lo cuenta al colocar, pero no al pintar, y deja huecos.
+    v.text(clave, t, v.style(letra(pt, cara, color)))
+}
+
+@derive(Copy, Eq)
+pub enum Clase { Principal, Normal, Peligro, Discreto }
+
+fn boton(mut v: ui.View<Msg>, t: Tinta, clave: str, nombre: str, clase: Clase, activo: bool, move m: Msg) {
+    let (fondo, tinta) = match clase {
+        .Principal => (t.acento, t.sobre_acento)
+        .Normal => (t.alta, t.texto)
+        .Peligro => (t.rojo, t.sobre_rojo)
+        .Discreto => (ui.Color.clear(), t.suave)
+    }
+    let id = v.scope_id().child(clave)
+    let base = ui.Style {
+        font: ui.Font.aligned(13.0, MEDIA, .Center)
+        bg: .Some(fondo), color: .Some(tinta), radius: 7.0, pad: ui.Insets.xy(13.0, 6.0)
+    }
+    if !activo {
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(t.linea), radius: 7.0 })
+        v.row(clave, ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(13.0, 0.0), style: st }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            v.text("nombre", nombre, v.style(letra(13.0, MEDIA, t.suave)))
+        }
+        return
+    }
+    let encima = if clase is .Discreto { t.alta } else { ui.Color.over_srgb(fondo, t.texto, 0.10) }
+    let st = v.style(ui.Style { hover_bg: .Some(encima), pressed_bg: .Some(encima), focus_for: id, ..base })
+    v.button_box(clave, nombre, .Hug, .Fixed(32.0), st, move m)
+}
+
+/// Un punto de color. Siempre va junto a su texto.
+fn punto(mut v: ui.View<Msg>, clave: str, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color), corners: .Circle })
+    v.rect(clave, ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: st })
+    v.decorative()
+}
+
+fn raya(mut v: ui.View<Msg>, clave: str, t: Tinta) {
+    let st = v.style(ui.Style { bg: .Some(t.linea) })
+    v.rect(clave, ui.Box { h: .Fixed(1.0), style: st })
+}
+
+fn campo(mut v: ui.View<Msg>, t: Tinta, clave: str, nombre: str, valor: str, ancho: ui.Sizing, manda: |move str| -> Msg) {
+    let id = v.scope_id().child(clave)
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, SANS), color: .Some(if valor.is_empty() { t.suave } else { t.texto })
+        bg: .Some(t.fondo), border_w: 1.0, border: .Some(t.suave.with_alpha(0.6)), radius: 7.0, pad: ui.Insets.xy(11.0, 6.0), focus_for: id
+    })
+    v.field(clave, nombre, valor, ui.FieldSpec { w: ancho, h: .Fixed(32.0), style: st }, manda)
+}
+
+/// Lo que se dice cuando no hay nada que mostrar.
+fn hueco(mut v: ui.View<Msg>, clave: str, t: Tinta, margen: f32, titulo: str, explica: str) {
+    v.col(clave, ui.Box { h: .Fill, max_w: 520.0, gap: 5.0, pad: ui.Insets { left: margen, right: margen, top: 22.0 } }) { mut v =>
+        texto(mut v, "titulo", titulo, 15.0, GRUESA, t.texto)
+        texto(mut v, "explica", explica, 13.0, SANS, t.suave)
+    }
+}
+
+/// Una lista larga: solo se declaran los renglones que se ven, y al lado su barra.
+fn larga(mut v: ui.View<Msg>, t: Tinta, clave: str, l: ui.VList, cual: Lista, renglon: |mut ui.View<Msg>, u64| -> ()) {
+    let at = l.shown()
+    v.stack("marco", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.list(clave, ui.Box { h: .Fill }, at) { mut v =>
+            for i in at.first..at.end { renglon(mut v, i) }
+        }
+        let total = ui.engine.points(l.rows.total())
+        let vista = ui.engine.points(l.view)
+        if total > vista + 1.0 && vista > 40.0 {
+            let alto = std.num.max(28.0, vista * vista / total)
+            let sitio = vista - alto
+            let y = sitio * ui.engine.points(l.offset()) / (total - vista)
+            v.row("carril", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                v.col("tope", ui.Box { w: .Fixed(12.0), h: .Fill, pad: ui.Insets { left: 3.0, right: 3.0, top: std.num.clamp(y, 0.0, sitio) } }) { mut v =>
+                    let st = v.style(ui.Style { bg: .Some(t.suave.with_alpha(0.22)), hover_bg: .Some(t.suave), corners: .Capsule })
+                    v.rect("barra", ui.Box { w: .Fixed(6.0), h: .Fixed(alto), style: st })
+                    v.on_drag { e => match e.kind {
+                        .Start => .Some(.Asir { lista: cual })
+                        .Move => .Some(.Arrastrar { lista: cual, a: e.dy / sitio })
+                        _ => .None
+                    } }
+                    v.decorative()
+                }
+            }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Wheel { dy, .. } => .Send(.Rodar { lista: cual, dy })
+        _ => .Pass
+    } }
+}

@@ -1,0 +1,135 @@
+/// Los procesos que lanza el panel. Nada aquí espera: `atender` mira lo que hay y vuelve.
+namespace panel
+
+priv struct Proceso {
+    tarea: Tarea
+    hijo: std.sys.IoChild
+    salida: std.bytes.Bytes
+    error: std.bytes.Bytes
+    /// Cuánto de `salida` ya se contó (descarga y búsqueda responden por líneas).
+    leido: u64 = 0
+}
+
+pub struct Procesos { priv vivos: Vec<Proceso>, priv oido: str, priv yo: str }
+
+/// `OIDO_BIN` o el `oido` que está junto a este programa.
+pub fn Procesos.nuevo() -> Procesos needs { std.sys.Env, std.sys.Process } {
+    let yo = std.sys.Process.self_path() catch { _ => "oido-panel" }
+    let junto = std.path.join(std.path.parent(yo) ?? ".", "oido")
+    Procesos { vivos: Vec.new_linear<Proceso>(), oido: std.sys.Env.var_non_empty("OIDO_BIN") ?? junto, yo }
+}
+
+pub fn Procesos.hay(p: Procesos) -> bool { p.vivos.len() > 0 }
+
+priv fn lanzar(mut p: Procesos, tarea: Tarea, programa: str, args: Vec<str>) -> Option<Respuesta> needs { std.sys.Process } {
+    let cmd = std.sys.command(programa)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let op = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let hijo = try { std.sys.spawn_io(cmd, op)? } catch { std.sys.IoError { kind, .. } => {
+        let causa = if kind is .NotFound { "no encuentro el programa $programa" } else { "$programa: ${std.sys.IoKind.message(kind)}" }
+        return .Some(Respuesta { tarea: tarea.clone(), bien: false, salida: "", error: causa })
+    } }
+    p.vivos.push_linear(Proceso { tarea: tarea.clone(), hijo: move hijo, salida: std.bytes.Bytes.new(), error: std.bytes.Bytes.new() })
+    .None
+}
+
+/// Lanza `oido args`. Si no arranca, devuelve ya la respuesta fallida.
+pub fn Procesos.oido(mut p: Procesos, tarea: Tarea, args: Vec<str>) -> Option<Respuesta> needs { std.sys.Process } {
+    for x in p.vivos { if x.tarea == tarea { return .None } }
+    let programa = p.oido.clone()
+    lanzar(mut p, tarea, programa, args)
+}
+
+/// Busca en las transcripciones con otro proceso de este mismo programa. Deja la búsqueda anterior.
+pub fn Procesos.buscar(mut p: Procesos, texto: str) needs { std.sys.Process } {
+    for i in 0..p.vivos.len() {
+        if p.vivos[i].tarea is .Buscar {
+            let viejo = p.vivos.swap_remove(i) catch { _ => break }
+            dejar(move viejo)
+            break
+        }
+    }
+    if texto.is_empty() { return }
+    let yo = p.yo.clone()
+    let _ = lanzar(mut p, .Buscar, yo, ["buscar", texto.clone()])
+}
+
+pub fn Procesos.tema(mut p: Procesos) needs { std.sys.Process } {
+    for x in p.vivos { if x.tarea is .Tema { return } }
+    let _ = lanzar(mut p, .Tema, "gsettings", ["get", "org.gnome.desktop.interface", "color-scheme"])
+}
+
+priv fn dejar(move x: Proceso) needs { std.sys.Process } {
+    let Proceso { tarea: _, hijo, salida: _, error: _, leido: _ } = move x
+    std.sys.IoChild.abort(move hijo)
+}
+
+/// Lo deja seguir solo.
+fn soltar(move hijo: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move hijo) {
+        .Ok(_) => {}
+        .Err(e) => {
+            let std.sys.IoDetachError { child, error: _ } = move e
+            std.sys.IoChild.abort(move child)
+        }
+    }
+}
+
+/// Lo que ya llegó, sin esperar más.
+priv fn vaciar(mut x: Proceso) {
+    try { while x.hijo.read_stdout_within(mut x.salida, 0)? > 0 {} } catch { _ => {} }
+    try { while x.hijo.read_stderr_within(mut x.error, 0)? > 0 {} } catch { _ => {} }
+}
+
+priv fn mirar(mut x: Proceso, mut mensajes: Vec<Msg>) -> Option<std.sys.Exit> {
+    // Primero si acabó y luego leer: lo escrito justo antes de salir no se pierde.
+    let salio: Option<std.sys.Exit> = try { x.hijo.try_wait()? } catch { _ => .Some(.Unknown) }
+    vaciar(mut x)
+    por_lineas(mut x, mut mensajes)
+    salio
+}
+
+/// Mira todos los procesos y da los mensajes que salen de ellos.
+pub fn Procesos.atender(mut p: Procesos) -> Vec<Msg> needs { std.sys.Process } {
+    let mensajes: Vec<Msg> = []
+    let i: u64 = 0
+    while i < p.vivos.len() {
+        if mirar(mut p.vivos[i], mut mensajes) is .Some(como) {
+            let x = p.vivos.swap_remove(i) catch { _ => break }
+            mensajes.push(.Hecho(Respuesta {
+                tarea: x.tarea.clone()
+                bien: como is .Code(0)
+                salida: std.text.from_utf8_lossy(x.salida.view_of())
+                error: std.text.from_utf8_lossy(x.error.view_of())
+            }))
+            dejar(move x)
+        } else { i += 1 }
+    }
+    mensajes
+}
+
+priv fn por_lineas(mut x: Proceso, mut mensajes: Vec<Msg>) {
+    if !(x.tarea is .Descarga) && !(x.tarea is .Buscar) { return }
+    let todo = std.text.from_utf8_lossy(x.salida.view_of())
+    let fin = x.leido
+    for i in x.leido..todo.len() { if todo.byte(i) == '\n' { fin = i + 1 } }
+    if fin == x.leido { return }
+    let nuevas = todo[x.leido..fin]
+    x.leido = fin
+    if x.tarea is .Descarga {
+        if leer_progreso(nuevas) is .Some(a) { mensajes.push(.Progreso { hechos: a.0, total: a.1 }) }
+    } else {
+        for id in nuevas.lines() { if nucleo.id_valido(id) { mensajes.push(.Encontrada(id.clone())) } }
+    }
+}
+
+/// Al cerrar la ventana: lo pedido a `oido` sigue su curso; la búsqueda y la descarga se paran.
+pub fn Procesos.cerrar(move p: Procesos) needs { std.sys.Process } {
+    let Procesos { vivos, oido: _, yo: _ } = move p
+    Vec.drain_with(move vivos) { move x =>
+        if x.tarea is .Grabadora | .Reunion(_) | .CambiarModelo {
+            let Proceso { tarea: _, hijo, salida: _, error: _, leido: _ } = move x
+            soltar(move hijo)
+        } else { dejar(move x) }
+    }
+}
