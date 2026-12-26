@@ -1,0 +1,140 @@
+namespace nucleo
+
+/// Un error de `config.toml`, dicho para quien lo va a corregir.
+@derive(Show)
+pub struct ErrorConfig { causa: str }
+
+/// Un servicio de pago. `tipo`: `cohere`, `openai` (o compatible) o `claude`.
+pub struct Proveedor {
+    pub nombre: str
+    pub tipo: str
+    pub url: str = ""
+    /// `env:VARIABLE` o `cmd:orden`. Nunca la clave misma.
+    pub clave: str = ""
+}
+
+pub struct Config {
+    pub automatica: bool = true
+    pub apps: Vec<str>
+    pub conservar_audio_dias: u64 = 30
+    /// `local` o el nombre de un proveedor.
+    pub motor: str = "local"
+    pub modelo: str = "cohere-transcribe-2.0"
+    pub idioma: str = "auto"
+    pub vocabulario: Vec<str>
+    pub yo: str = "Yo"
+    /// `recap` (el script actual), `ninguno` o el nombre de un proveedor.
+    pub resumen: str = "ninguno"
+    pub resumen_modelo: str = ""
+    pub proveedores: Vec<Proveedor>
+}
+
+pub fn Config.por_defecto() -> Config {
+    Config {
+        apps: ["chrom", "brave", "firefox", "zen", "vivaldi", "edge", "zoom", "teams", "slack", "discord", "vesktop", "signal"]
+        vocabulario: []
+        proveedores: []
+    }
+}
+
+pub fn Config.proveedor(c: Config, nombre: str) -> Option<Proveedor> {
+    for p in c.proveedores { if p.nombre == nombre { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn mal(causa: str) -> ErrorConfig { ErrorConfig { causa: causa.clone() } }
+
+priv fn texto(donde: str, v: toml.Value) -> str fails { ErrorConfig } {
+    match v { .Str(s) => s.clone(), _ => fail mal("$donde debe ser un texto entre comillas") }
+}
+
+priv fn logico(donde: str, v: toml.Value) -> bool fails { ErrorConfig } {
+    match v { .Bool(b) => b, _ => fail mal("$donde debe ser true o false") }
+}
+
+priv fn textos(donde: str, v: toml.Value) -> Vec<str> fails { ErrorConfig } {
+    let salida: Vec<str> = []
+    match v {
+        .Array(items) => { for i in items { salida.push(texto(donde, i)?) } }
+        _ => fail mal("$donde debe ser una lista de textos")
+    }
+    salida
+}
+
+priv fn entradas(donde: str, v: toml.Value) -> Vec<toml.Entry> fails { ErrorConfig } {
+    match v { .Table(entries) => entries.clone(), _ => fail mal("$donde debe ser una sección") }
+}
+
+/// Lee `config.toml`. Una clave desconocida es un error: casi siempre es un nombre mal escrito.
+pub fn Config.interpretar(fuente: str) -> Config fails { ErrorConfig } {
+    let c = Config.por_defecto()
+    let raiz = try { toml.parse(fuente)? } catch { e => fail mal("línea ${e.line}: ${e.msg}") }
+    for seccion in entradas("config.toml", raiz)? {
+        for e in entradas(seccion.key, seccion.value)? {
+            let donde = "[${seccion.key}] ${e.key}"
+            match donde {
+                "[grabacion] automatica" => c.automatica = logico(donde, e.value)?
+                "[grabacion] apps" => c.apps = textos(donde, e.value)?
+                "[grabacion] conservar_audio_dias" => match e.value {
+                    .Int(n) if n >= 0 => c.conservar_audio_dias = n.to_u64()
+                    _ => fail mal("$donde debe ser un número de días, 0 para siempre")
+                }
+                "[transcripcion] motor" => c.motor = texto(donde, e.value)?
+                "[transcripcion] modelo" => c.modelo = texto(donde, e.value)?
+                "[transcripcion] idioma" => c.idioma = texto(donde, e.value)?
+                "[transcripcion] vocabulario" => c.vocabulario = textos(donde, e.value)?
+                "[personas] yo" => c.yo = texto(donde, e.value)?
+                "[resumen] motor" => c.resumen = texto(donde, e.value)?
+                "[resumen] modelo" => c.resumen_modelo = texto(donde, e.value)?
+                _ => {
+                    if seccion.key != "proveedor" { fail mal("$donde no existe") }
+                    c.proveedores.push(leer_proveedor(e.key, e.value)?)
+                }
+            }
+        }
+    }
+    comprobar(c)?
+    c
+}
+
+priv fn leer_proveedor(nombre: str, v: toml.Value) -> Proveedor fails { ErrorConfig } {
+    let p = Proveedor { nombre: nombre.clone(), tipo: "" }
+    for e in entradas("[proveedor.$nombre]", v)? {
+        let donde = "[proveedor.$nombre] ${e.key}"
+        match e.key {
+            "tipo" => p.tipo = texto(donde, e.value)?
+            "url" => p.url = texto(donde, e.value)?
+            "clave" => p.clave = texto(donde, e.value)?
+            _ => fail mal("$donde no existe")
+        }
+    }
+    if p.tipo != "cohere" && p.tipo != "openai" && p.tipo != "claude" {
+        fail mal("[proveedor.$nombre] tipo debe ser cohere, openai o claude")
+    }
+    if p.tipo == "openai" && p.url.is_empty() { fail mal("[proveedor.$nombre] falta url") }
+    let local = p.url.starts_with("http://127.0.0.1") || p.url.starts_with("http://localhost")
+    if !p.url.is_empty() && !p.url.starts_with("https://") && !local { fail mal("[proveedor.$nombre] url debe empezar por https://") }
+    if !p.clave.is_empty() && !p.clave.starts_with("env:") && !p.clave.starts_with("cmd:") {
+        fail mal("[proveedor.$nombre] clave debe ser env:VARIABLE o cmd:orden, no la clave misma")
+    }
+    p
+}
+
+priv fn comprobar(c: Config) fails { ErrorConfig } {
+    if c.motor != "local" {
+        let .Some(p) = c.proveedor(c.motor) else { fail mal("[transcripcion] motor: no hay [proveedor.${c.motor}]") }
+        if p.tipo == "claude" { fail mal("[transcripcion] motor: claude no transcribe audio") }
+    }
+    if c.resumen != "ninguno" && c.resumen != "recap" {
+        let .Some(p) = c.proveedor(c.resumen) else { fail mal("[resumen] motor: no hay [proveedor.${c.resumen}]") }
+        if p.tipo == "cohere" { fail mal("[resumen] motor: usa un proveedor claude u openai") }
+    }
+}
+
+/// Sin archivo, los valores por defecto.
+pub fn Config.cargar(r: Rutas) -> Config needs { std.sys.Fs } fails { ErrorConfig } {
+    let ruta = "${r.config}/config.toml"
+    if !(std.sys.Fs.exists(ruta) ?? false) { return Config.por_defecto() }
+    let fuente = try { leer(ruta)? } catch { e => fail mal(e.causa) }
+    Config.interpretar(fuente)?
+}

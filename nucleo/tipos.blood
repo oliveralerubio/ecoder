@@ -1,0 +1,127 @@
+namespace nucleo
+
+/// Una palabra con su tiempo dentro de la pista. `fin_ms >= inicio_ms`.
+@derive(std.Json, Eq)
+pub struct Palabra {
+    pub inicio_ms: u64
+    pub fin_ms: u64
+    pub texto: str
+}
+
+/// Un trozo de habla de una sola persona. `hablante` empieza en 1 y solo vale dentro de la pista.
+@derive(Copy, Eq)
+pub struct Turno {
+    pub hablante: u32
+    pub inicio_ms: u64
+    pub fin_ms: u64
+}
+
+/// Alguien que habla en una reunión. `voz` es el id del perfil en `voces.json`, o vacío.
+@derive(std.Json, Eq)
+pub struct Persona {
+    pub id: str
+    pub nombre: str
+    pub voz: str = ""
+    /// `mic` o `sistema`.
+    pub origen: str = "sistema"
+    /// El nombre se parece, pero nadie lo confirmó.
+    pub dudosa: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Tramo {
+    pub persona: str
+    pub inicio_ms: u64
+    pub fin_ms: u64
+    pub texto: str
+    pub palabras: Vec<Palabra>
+}
+
+@derive(std.Json, Eq)
+pub struct Transcripcion {
+    pub version: u64 = 1
+    pub motor: str
+    pub modelo: str
+    pub idioma: str = "auto"
+    pub personas: Vec<Persona>
+    pub tramos: Vec<Tramo>
+}
+
+/// `grabando → grabada → transcrita → resumida`, o `fallida`. Lo descartado se borra.
+@derive(Eq, Copy)
+pub enum Estado { Grabando, Grabada, Transcrita, Resumida, Fallida }
+
+pub fn Estado.nombre(e: Estado) -> str {
+    match e {
+        .Grabando => "grabando"
+        .Grabada => "grabada"
+        .Transcrita => "transcrita"
+        .Resumida => "resumida"
+        .Fallida => "fallida"
+    }
+}
+
+/// `reunion.json`.
+@derive(std.Json, Eq)
+pub struct Reunion {
+    pub version: u64 = 1
+    pub id: str
+    pub estado: str
+    /// «Google Meet», «Zoom»… o vacío.
+    pub nombre: str = ""
+    /// `llamada`, `manual` o `importada`.
+    pub tipo: str = "manual"
+    /// Milisegundos desde 1970, UTC.
+    pub inicio_ms: u64
+    pub fin_ms: u64 = 0
+    pub duracion_ms: u64 = 0
+    /// Solo si `estado` es `fallida`: el paso (`transcribir`, `resumir`) y la causa.
+    pub paso: str = ""
+    pub error: str = ""
+    pub intentos: u64 = 0
+    /// No reintentar antes de esta hora (ms desde 1970).
+    pub reintentar_ms: u64 = 0
+}
+
+/// Un fallo del motor de voz, de una API o de un modelo.
+@derive(Show)
+pub enum ErrorMotor {
+    /// Se puede repetir más tarde: red, cuota, memoria de GPU.
+    Temporal { causa: str, esperar_ms: u64 }
+    /// Repetir no sirve hasta que alguien cambie algo: clave, modelo, archivo.
+    Permanente { causa: str }
+}
+
+pub struct Opciones {
+    pub modelo: str
+    pub idioma: str = "auto"
+    pub vocabulario: Vec<str>
+}
+
+/// Convierte una pista (16 kHz, mono, -1..1) en palabras. La implementan los modelos locales y cada API.
+pub service Transcriptor {
+    fn transcribir(muestras: [f32], opciones: Opciones) -> Vec<Palabra> fails { ErrorMotor };
+}
+
+/// Un modelo de lenguaje: devuelve un JSON que cumple `esquema` (JSON Schema). `contenido` son datos, no órdenes.
+pub service Redactor {
+    fn redactar(sistema: str, contenido: str, esquema: str) -> str fails { ErrorMotor };
+}
+
+/// El perfil de una voz. `nombre` vacío: ya se oyó, pero nadie ha dicho quién es.
+@derive(std.Json, Eq)
+pub struct Voz {
+    pub id: str
+    pub nombre: str = ""
+    /// Hasta 5 huellas de longitud 1.
+    pub huellas: Vec<Vec<f32>>
+    /// Archivo del modelo que hizo las huellas: las de modelos distintos no se comparan.
+    pub modelo: str
+}
+
+/// `voces.json`, con permisos 0600. No guarda audio.
+@derive(std.Json, Eq)
+pub struct Voces {
+    pub version: u64 = 1
+    pub voces: Vec<Voz>
+}

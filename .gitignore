@@ -1,7 +1,6 @@
 .blood/
 /oido
 /oido-motor
-spikes/pipewire/spike
 vendor/lib/
 *.gguf
 *.onnx

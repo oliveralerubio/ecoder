@@ -1,0 +1,25 @@
+namespace nucleo
+
+priv fn error_de(fuente: str) -> str {
+    match try Config.interpretar(fuente) { .Ok(_) => "", .Err(e) => e.causa.clone() }
+}
+
+test "sin archivo valen los valores por defecto" {
+    let c = Config.interpretar("")?
+    assert c.automatica && c.motor == "local" && c.modelo == "cohere-transcribe-2.0" && c.conservar_audio_dias == 30
+}
+
+test "se lee una configuración completa" {
+    let c = Config.interpretar("[grabacion]\nautomatica = false\n[transcripcion]\nmotor = \"co\"\nvocabulario = [\"Omarchy\"]\n[proveedor.co]\ntipo = \"cohere\"\nclave = \"env:K\"\n")?
+    assert !c.automatica && c.vocabulario[0] == "Omarchy"
+    assert (c.proveedor("co") is .Some(p)) && c.proveedores[0].clave == "env:K"
+}
+
+test "los errores dicen qué corregir" {
+    assert error_de("[grabacion]\nautomatico = true\n").contains("[grabacion] automatico no existe")
+    assert error_de("[grabacion]\nautomatica = \"si\"\n").contains("true o false")
+    assert error_de("[transcripcion]\nmotor = \"nadie\"\n").contains("proveedor.nadie")
+    assert error_de("[proveedor.x]\ntipo = \"cohere\"\nclave = \"sk-123\"\n").contains("no la clave misma")
+    assert error_de("[proveedor.x]\ntipo = \"openai\"\nurl = \"http://malo.example\"\n").contains("https://")
+    assert error_de("[a\n").contains("línea 1")
+}

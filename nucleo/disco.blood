@@ -1,0 +1,107 @@
+namespace nucleo
+
+@derive(Show)
+pub struct ErrorDisco { causa: str }
+
+priv fn io(e: std.sys.IoError) -> ErrorDisco { ErrorDisco { causa: "${e.path}: ${std.sys.IoKind.message(e.kind)}" } }
+
+/// Carpetas de `oido`. Las variables `OIDO_DATOS` y `OIDO_CONFIG` las cambian (pruebas).
+pub struct Rutas {
+    pub datos: str
+    pub config: str
+    pub ejecucion: str
+}
+
+pub fn Rutas.del_entorno() -> Rutas needs { std.sys.Env } {
+    let casa = std.sys.Env.var("HOME") ?? "/"
+    let datos = std.sys.Env.var("XDG_DATA_HOME") ?? "$casa/.local/share"
+    let conf = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$casa/.config"
+    let ejec = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    Rutas {
+        datos: std.sys.Env.var("OIDO_DATOS") ?? "$datos/oido"
+        config: std.sys.Env.var("OIDO_CONFIG") ?? "$conf/oido"
+        ejecucion: std.sys.Env.var("OIDO_EJECUCION") ?? ejec
+    }
+}
+
+pub fn Rutas.reuniones(r: Rutas) -> str { "${r.datos}/reuniones" }
+pub fn Rutas.reunion(r: Rutas, id: str) -> str { "${r.datos}/reuniones/$id" }
+pub fn Rutas.modelos(r: Rutas) -> str { "${r.datos}/modelos" }
+pub fn Rutas.voces(r: Rutas) -> str { "${r.datos}/voces/voces.json" }
+pub fn Rutas.socket(r: Rutas) -> str { "${r.ejecucion}/oido.sock" }
+pub fn Rutas.pista(r: Rutas, id: str, pista: str) -> str { "${r.datos}/reuniones/$id/$pista.flac" }
+
+/// Un id es una sola carpeta: evita que `../` de la línea de comandos salga de `reuniones`.
+pub fn id_valido(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 || id.starts_with(".") { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+priv const PRIVADA: u32 = 448
+
+/// Crea `dir` y sus padres; la última queda solo para el usuario (0700).
+pub fn carpeta_privada(dir: str) needs { std.sys.Fs } fails { ErrorDisco } {
+    try {
+        if std.sys.Fs.exists(dir)? { return }
+        let padre = std.path.parent(dir) ?? "/"
+        std.sys.Fs.make_dir_all(padre)?
+        std.sys.Fs.create_dir_mode(dir, PRIVADA)?
+    } catch {
+        std.sys.IoError { kind: .Exists, .. } => {}
+        e => fail io(e)
+    }
+}
+
+/// Escribe aparte y renombra: el archivo está entero o no está.
+pub fn guardar(ruta: str, texto: str) needs { std.sys.Fs } fails { ErrorDisco } {
+    try { std.sys.Fs.write_atomic(ruta, texto)? } catch { e => fail io(e) }
+}
+
+pub fn leer(ruta: str) -> str needs { std.sys.Fs } fails { ErrorDisco } {
+    try { std.sys.Fs.read_text(ruta)? } catch {
+        std.sys.IoError { path, kind } => fail ErrorDisco { causa: "$path: ${std.sys.IoKind.message(kind)}" }
+        std.Malformed { .. } => fail ErrorDisco { causa: "$ruta: no es texto UTF-8" }
+    }
+}
+
+pub fn Reunion.guardar(m: Reunion, r: Rutas) needs { std.sys.Fs } fails { ErrorDisco } {
+    guardar("${r.reunion(m.id)}/reunion.json", std.json.encode(m))?
+}
+
+pub fn Reunion.leer(r: Rutas, id: str) -> Reunion needs { std.sys.Fs } fails { ErrorDisco } {
+    if !id_valido(id) { fail ErrorDisco { causa: "id de reunión no válido: $id" } }
+    let ruta = "${r.reunion(id)}/reunion.json"
+    let texto = leer(ruta)?
+    let m: Reunion = try { std.json.decode<Reunion>(texto)? } catch { _ => fail ErrorDisco { causa: "$ruta está dañado" } }
+    if m.id != id { fail ErrorDisco { causa: "$ruta dice ser la reunión ${m.id}" } }
+    m
+}
+
+pub fn Transcripcion.guardar(t: Transcripcion, r: Rutas, id: str) needs { std.sys.Fs } fails { ErrorDisco } {
+    guardar("${r.reunion(id)}/transcripcion.json", std.json.encode(t))?
+}
+
+pub fn Transcripcion.leer(r: Rutas, id: str) -> Transcripcion needs { std.sys.Fs } fails { ErrorDisco } {
+    let ruta = "${r.reunion(id)}/transcripcion.json"
+    let texto = leer(ruta)?
+    try { std.json.decode<Transcripcion>(texto)? } catch { _ => fail ErrorDisco { causa: "$ruta está dañado" } }
+}
+
+/// Todas las reuniones legibles, de la más vieja a la más nueva. Una carpeta dañada no impide ver las demás.
+pub fn listar(r: Rutas) -> Vec<Reunion> needs { std.sys.Fs } fails { ErrorDisco } {
+    let salida: Vec<Reunion> = []
+    let hay = try { std.sys.Fs.exists(r.reuniones())? } catch { e => fail io(e) }
+    if !hay { return salida }
+    let entradas = try { std.sys.Fs.list(r.reuniones())? } catch { e => fail io(e) }
+    for e in entradas {
+        if !id_valido(e.name) { continue }
+        if (try Reunion.leer(r, e.name)) is .Ok(m) { salida.push(m.clone()) }
+    }
+    salida.sort_by { a, b => a.id.cmp(b.id) }
+    salida
+}

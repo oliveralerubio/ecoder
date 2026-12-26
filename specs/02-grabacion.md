@@ -2,21 +2,21 @@
 
 ## Detectar una llamada
 
-Se escuchan los eventos de PipeWire; no se consulta cada pocos segundos.
+Se escuchan los eventos del servidor de sonido (`subscribe`); no se consulta cada pocos segundos.
 
 Hay llamada cuando una app de la lista tiene **a la vez** el micrófono abierto y audio saliendo, los dos activos, durante 12 segundos. Exigir ambos evita grabar un dictado o una nota de voz.
 
-- Se identifica la app por `application.process.binary` y `application.name`. Hay que enlazarse al nodo para leerlos: el listado global no siempre los trae.
+- Se identifica la app por `application.process.binary` y `application.name`. Vienen en las propiedades de cada flujo.
 - La llamada sigue mientras quede el micrófono **o** la salida. Termina a los 45 segundos sin micrófono. Reabrirlo antes la continúa.
 - El nombre («Google Meet», «Zoom»…) sale de los títulos de ventana de Hyprland. Si falla, se usa el de la app.
 - Falso positivo conocido: dictar en el navegador mientras suena un video. Se resuelve con **Descartar**.
 
 ## Grabar
 
-- Dos flujos de PipeWire, F32 mono a 16 kHz: el micrófono que usa la app y el monitor de la salida que usa la app. Sin llamada, los predeterminados.
+- Dos flujos de grabación, S16 mono a 16 kHz: el micrófono que usa la app y el monitor de la salida que usa la app. Sin llamada, los predeterminados.
 - Si la app cambia de dispositivo, se vuelve a crear solo ese flujo. El hueco se rellena con silencio.
 - Cada pista se alinea con el reloj monótono: lo que falta tras 500 ms se rellena con silencio y lo que sobra se descarta. Tras una hora, las dos pistas no pueden separarse más de 100 ms.
-- La función que recibe audio solo copia a un búfer circular. Otro hilo codifica en FLAC y escribe al menos cada segundo.
+- El servidor entrega bloques de unos 200 ms, para despertar poco. Se codifica en FLAC y se escribe al menos cada segundo.
 - El monitor recoge todo lo que suena por esa salida, también música o avisos. Se acepta en la primera versión.
 
 ## Terminar

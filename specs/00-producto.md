@@ -28,7 +28,7 @@ Las apps de reuniones giran alrededor de una ventana. `oido` es un servicio: no 
 
 ## Qué no hace
 
-Transcripción en vivo, ventana propia, bots que entran a la llamada, Windows o Mac, exportar a PDF o Word, estadísticas de uso, servidor MCP. Los agentes usan los comandos y leen las notas de Obsidian.
+Transcripción en vivo, una ventana que haya que tener abierta, bots que entran a la llamada, Windows o Mac, exportar a PDF o Word, estadísticas de uso, servidor MCP. Los agentes usan los comandos y leen las notas de Obsidian.
 
 ## Comandos
 
@@ -41,9 +41,14 @@ oido importar ARCHIVO         procesa un audio externo
 oido procesar ID [--modelo M] repite la transcripción de una reunión
 oido modelos [listar|descargar|usar|borrar] [M]
 oido voces [listar|nombrar|unir|borrar]
+oido panel                    abre la ventana
 oido diagnostico              comprueba audio, GPU, modelos, claves y versiones
 oido escuchar                 el servicio (lo arranca systemd)
 ```
+
+## Panel
+
+`oido panel` abre una ventana nativa hecha con `ui` de Blood. Es opcional: todo funciona sin ella y al cerrarla no queda nada en memoria. Muestra las reuniones con su estado y transcripción, permite decir quién es cada voz, elegir y descargar modelos, y empezar, terminar o descartar una grabación. Solo lee los archivos y llama a los comandos: no tiene lógica propia.
 
 ## Límites de consumo
 

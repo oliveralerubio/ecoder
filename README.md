@@ -4,7 +4,6 @@ Graba, transcribe y resume tus reuniones en segundo plano. Sin ventana, solo Lin
 
 Detecta la llamada, graba solo, y al terminar deja en Obsidian la transcripción con el nombre de cada persona y el resumen. Se inspira en [Meetily](https://github.com/Zackriya-Solutions/meetily), pero no copia su código.
 
-**Estado:** specs escritos, sin implementar. Lo único que existe es la prueba de [`spikes/pipewire`](spikes/pipewire).
 
 ## Specs
 

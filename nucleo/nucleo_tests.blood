@@ -1,0 +1,45 @@
+namespace nucleo
+
+priv fn rutas_prueba() -> Rutas { Rutas { datos: "/d", config: "/c", ejecucion: "/x" } }
+
+test "una reunión se guarda y se lee igual" {
+    provide { std.sys.MemFs } {
+        let r = rutas_prueba()
+        carpeta_privada(r.reunion("2026-01-31_10-00-00"))?
+        let m = Reunion { id: "2026-01-31_10-00-00", estado: "grabada", nombre: "Reunión \"A\"\n", inicio_ms: 5 }
+        m.guardar(r)?
+        assert Reunion.leer(r, m.id)? == m
+        assert listar(r)?.len() == 1
+    }
+}
+
+test "una carpeta dañada no oculta las demás" {
+    provide { std.sys.MemFs } {
+        let r = rutas_prueba()
+        carpeta_privada(r.reunion("b"))?
+        carpeta_privada(r.reunion("a"))?
+        Reunion { id: "b", estado: "grabada", inicio_ms: 5 }.guardar(r)?
+        guardar("${r.reunion("a")}/reunion.json", "{roto")?
+        let l = listar(r)?
+        assert l.len() == 1 && l[0].id == "b"
+    }
+}
+
+test "un id no puede salir de su carpeta" {
+    assert id_valido("2026-01-31_10-00-00")
+    assert !id_valido("../x") && !id_valido("") && !id_valido("a/b") && !id_valido(".oculta")
+}
+
+test "la transcripción va y vuelve" {
+    provide { std.sys.MemFs } {
+        let r = rutas_prueba()
+        carpeta_privada(r.reunion("a"))?
+        let t = Transcripcion {
+            motor: "local", modelo: "m"
+            personas: [Persona { id: "yo", nombre: "Yo", origen: "mic" }]
+            tramos: [Tramo { persona: "yo", inicio_ms: 1, fin_ms: 9, texto: "hola", palabras: [Palabra { inicio_ms: 1, fin_ms: 9, texto: "hola" }] }]
+        }
+        t.guardar(r, "a")?
+        assert Transcripcion.leer(r, "a")? == t
+    }
+}

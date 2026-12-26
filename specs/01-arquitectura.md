@@ -1,33 +1,49 @@
 # 01 · Arquitectura
 
-## Dos programas
+## Blood puro
+
+No hay C en el repo. Lo que no existe en Blood se usa como biblioteca ya compilada, con su API declarada en Blood (`extern service`), o como programa del sistema.
 
 | Programa | Vida | Contiene |
 |---|---|---|
-| `oido` | Siempre encendido (`oido escuchar`) y comandos | PipeWire, detección, grabación, avisos |
+| `oido` | Siempre encendido (`oido escuchar`) y comandos | Audio, detección, grabación, avisos |
 | `oido-motor` | Arranca por reunión y termina | Transcripción, voces, APIs, resumen |
+| `oido-panel` | Solo mientras la ventana está abierta | Interfaz nativa con `ui` de Blood |
 
-Separarlos da tres cosas: el servicio no carga las bibliotecas de GPU, al terminar se libera toda la memoria y un fallo del motor no afecta a una grabación en curso.
+Separarlos da tres cosas: el servicio no carga las bibliotecas de GPU, al terminar se libera toda la memoria y un fallo del motor o del panel no afecta a una grabación en curso.
 
-`oido` lanza el motor con `systemd-run --user`, de uno en uno y con prioridad baja. Si llega otra reunión, espera en cola. La cola es el propio disco: toda reunión en estado `grabada` está pendiente, así que sobrevive a un reinicio.
+`oido` lanza el motor como proceso hijo, de uno en uno y con prioridad baja. La cola es el propio disco: toda reunión en estado `grabada` o `transcrita` está pendiente, así que sobrevive a un reinicio.
+
+## Paquetes
+
+| Paquete | Qué hace | Depende de |
+|---|---|---|
+| `nucleo` | Tipos, archivos y configuración | `toml` |
+| `audio` | FLAC: escribir en vivo, recuperar y leer | `nucleo`, `flac` |
+| `grabadora` | Servidor de sonido, detección, avisos, servicio | `nucleo`, `audio` |
+| `asr` | Modelos locales, separar voces, huellas, catálogo, descargas | `nucleo`, transcribe.cpp, sherpa-onnx |
+| `personas` | Eco, asignar palabras, reconocer y nombrar | `nucleo` |
+| `nube` | HTTPS, claves, APIs de voz y de texto | `nucleo` |
+| `resumen` | Clasificar, resumir y escribir en Obsidian | `nucleo` |
+| `panel` | Ventana | `nucleo`, `ui` |
+| `app` | Los programas `oido` y `oido-motor`: une lo demás | todos |
 
 ## Dependencias
 
 | Pieza | Versión | Uso | Cómo se une |
 |---|---|---|---|
-| Blood | 0.0.23 | Lenguaje | `toolchain` en `package.blood` |
-| libpipewire | la del sistema (1.6) | Audio y detección | puente en C |
+| Blood | 0.0.23 | Lenguaje | `toolchain` en `workspace.blood` |
+| Servidor de sonido | PipeWire del sistema | Audio y detección | Su socket PulseAudio, con el protocolo escrito en Blood |
 | [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT) | 0.6.0, Vulkan | Transcribir y separar voces | API de C |
-| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) | versión estable fijada en la entrega 3 | Huella de voz | API de C |
-| libcurl | la del sistema | HTTPS | puente en C |
-| `flac`, `toml`, `bsqlite` de Blood | 0.0.23 | Audio, configuración, catálogo | paquetes de Blood |
-| `notify-send`, `ffmpeg` | las del sistema | Avisos con botones; leer audios importados | procesos |
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) | 1.13.8 | Huella de voz | API de C |
+| wgpu-native | 29 | Pintar el panel | La usa `ui` |
+| `curl`, `notify-send`, `ffmpeg` | las del sistema | HTTPS, avisos con botones, leer audios importados | Procesos |
 
-- **Por qué libcurl y no el HTTPS de Blood:** su propia documentación dice que su criptografía no está auditada, y por ahí viajan claves de pago.
+- **Por qué el socket de PulseAudio:** es estable, PipeWire lo sirve siempre y evita tanto C como memoria sin comprobar. El servidor ya entrega 16 kHz mono y avisa por eventos.
+- **Por qué `curl` y no el HTTPS de Blood:** su propia documentación dice que su criptografía no está auditada, y por ahí viajan claves de pago.
 - **Vulkan y no CUDA:** la descarga es mucho menor y ya rinde de sobra (ver medidas).
-- El instalador descarga las bibliotecas en `vendor/lib` y comprueba su SHA-256.
-- Blood 0.0.23 rechaza rutas de cabeceras fuera del paquete, aunque sean `-isystem`. Las de PipeWire se copian a `vendor/include`.
-- Blood también rechaza `$ORIGIN` en Linux, así que las unidades de systemd y el lanzador fijan `LD_LIBRARY_PATH`.
+- `dependencias.sh` descarga lo fijado en `vendor/` y comprueba su SHA-256.
+- Blood rechaza `$ORIGIN` en Linux, así que el lanzador fija `LD_LIBRARY_PATH`.
 
 ## Archivos
 
@@ -64,7 +80,7 @@ Cada paso escribe su resultado antes de cambiar el estado, así que repetirlo es
   "personas": [{"id": "p1", "voz": "v_7f3a", "nombre": "Ana", "origen": "sistema"}],
   "tramos": [{
     "persona": "p1", "inicio_ms": 1200, "fin_ms": 4100, "texto": "Hola a todos.",
-    "palabras": [[1200, 1500, "Hola"], [1500, 1650, "a"], [1650, 4100, "todos."]]
+    "palabras": [{"inicio_ms": 1200, "fin_ms": 1500, "texto": "Hola"}]
   }]
 }
 ```
@@ -88,7 +104,7 @@ vocabulario = []
 yo = "Yo"
 
 [resumen]
-motor = "claude"
+motor = "ninguno"        # "recap" usa el script actual; o el nombre de un [proveedor.*]
 ```
 
 Una clave o un valor desconocido es un error que dice la línea, no algo que se ignore.
@@ -113,5 +129,5 @@ Las transcripciones se hicieron desde Python con la misma biblioteca, no desde B
 |---|---|
 | Blood es pre-alfa y rompe compatibilidad | Versión fijada; subirla es un cambio aparte |
 | Su comprobador de memoria tiene huecos conocidos | Dos procesos; el audio va a disco cada segundo |
-| Blood deja de mantenerse | El C del puente, los modelos y los formatos de archivo no dependen de él |
+| Blood deja de mantenerse | Los modelos y los formatos de archivo no dependen de él |
 | transcribe.cpp cambia su API | Versión fijada; al arrancar se comprueba el tamaño de sus estructuras con `transcribe_abi_struct_size` |

@@ -1,0 +1,5 @@
+/// Tipos, estados en disco y configuración que comparten la grabadora y el motor.
+Package {
+    name: "nucleo"
+    deps: [Dep { name: "toml", source: .Blood }]
+}
