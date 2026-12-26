@@ -1,0 +1,213 @@
+namespace resumen
+
+/// Una dirección secreta: `url` y `clave` son archivos que la contienen, nunca el valor.
+pub struct CalendarioPropio {
+    pub nombre: str
+    pub url: str
+    pub clave: str
+}
+
+/// Hechos de un trabajo que viven en su propia carpeta, con un archivo donde dejar lo nuevo de cada reunión.
+pub struct Banco {
+    pub archivo: str
+    /// Orden que comprueba y guarda la versión; recibe el motivo como último argumento.
+    pub guardar: Vec<str>
+}
+
+/// `trabajos/<id>.toml`. El id es la etiqueta de sus tareas en Obsidian.
+pub struct Trabajo {
+    pub id: str
+    /// También es su carpeta dentro de la de trabajo.
+    pub nombre: str
+    /// Instrucciones propias para el modelo: cómo reconocerlo y qué anotar.
+    pub reglas: str = ""
+    /// Archivos con lo que ya se sabe. Vacío: se usa y se amplía `<nombre> - Contexto.md`.
+    pub contexto: Vec<str>
+    pub contexto_max: u64 = 20000
+    pub calendario: Option<CalendarioPropio> = .None
+    /// Archivo con la dirección de un servicio que solo dice cuándo está ocupado.
+    pub ocupado: str = ""
+    pub banco: Option<Banco> = .None
+    /// Órdenes que se lanzan con la nota ya escrita.
+    pub al_terminar: Vec<Vec<str>>
+}
+
+/// `trabajos/general.toml` y los trabajos, por orden de archivo.
+pub struct Trabajos {
+    /// Quien graba.
+    pub nombre: str
+    /// Carpeta de la bóveda que contiene una carpeta por trabajo.
+    pub areas: str
+    pub sin_clasificar: str = "Reuniones sin clasificar"
+    pub otras: str = "Otras reuniones"
+    pub confianza_minima: f64 = 0.75
+    pub reglas: str = ""
+    /// Archivo con una dirección ICS por línea.
+    pub ics: str = ""
+    pub al_terminar: Vec<Vec<str>>
+    pub lista: Vec<Trabajo>
+}
+
+pub fn Trabajos.trabajo(t: Trabajos, id: str) -> Option<Trabajo> {
+    for x in t.lista { if x.id == id { return .Some(x.clone()) } }
+    .None
+}
+
+/// El nombre que ve el usuario.
+pub fn Trabajos.nombre_de(t: Trabajos, id: str) -> str {
+    match t.trabajo(id) { .Some(x) => x.nombre.clone(), .None => "Otra" }
+}
+
+priv fn mal(causa: str) -> nucleo.ErrorMotor { .Permanente { causa: causa.clone() } }
+
+priv fn leer(ruta: str) -> str needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    try { nucleo.leer(ruta)? } catch { e => fail mal(e.causa) }
+}
+
+priv fn guardar(ruta: str, texto: str) needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    try {
+        std.sys.Fs.make_dir_all(carpeta_de(ruta))?
+        nucleo.guardar(ruta, texto)?
+    } catch {
+        std.sys.IoError { path, kind } => fail mal("$path: ${std.sys.IoKind.message(kind)}")
+        nucleo.ErrorDisco { causa } => fail mal(causa)
+    }
+}
+
+priv fn existe(ruta: str) -> bool needs { std.sys.Fs } { !ruta.is_empty() && (std.sys.Fs.exists(ruta) ?? false) }
+
+priv fn texto(donde: str, v: toml.Value) -> str fails { nucleo.ErrorMotor } {
+    match v {
+        .Str(s) => s.clone()
+        _ => fail mal("$donde debe ser un texto entre comillas")
+    }
+}
+
+priv fn ruta(donde: str, v: toml.Value) -> str fails { nucleo.ErrorMotor } {
+    let s = texto(donde, v)?
+    if !s.starts_with("/") { fail mal("$donde debe ser una ruta que empiece por /") }
+    s
+}
+
+/// Una carpeta dentro de otra: ni vacía ni con barras.
+priv fn carpeta(donde: str, v: toml.Value) -> str fails { nucleo.ErrorMotor } {
+    let s = texto(donde, v)?
+    if s.is_empty() || s.contains("/") || s.starts_with(".") || nombre_archivo(s) != s { fail mal("$donde no sirve como nombre de carpeta") }
+    s
+}
+
+priv fn lista(donde: str, v: toml.Value) -> Vec<toml.Value> fails { nucleo.ErrorMotor } {
+    match v {
+        .Array(items) => items.clone()
+        _ => fail mal("$donde debe ser una lista")
+    }
+}
+
+priv fn orden(donde: str, v: toml.Value) -> Vec<str> fails { nucleo.ErrorMotor } {
+    let salida: Vec<str> = []
+    for x in lista(donde, v)? { salida.push(texto(donde, x)?) }
+    if salida.is_empty() { fail mal("$donde tiene una orden vacía") }
+    salida
+}
+
+priv fn ordenes(donde: str, v: toml.Value) -> Vec<Vec<str>> fails { nucleo.ErrorMotor } {
+    let salida: Vec<Vec<str>> = []
+    for x in lista(donde, v)? { salida.push(orden(donde, x)?) }
+    salida
+}
+
+priv fn seccion(donde: str, v: toml.Value) -> Vec<toml.Entry> fails { nucleo.ErrorMotor } {
+    match v {
+        .Table(entries) => entries.clone()
+        _ => fail mal("$donde debe ser una sección")
+    }
+}
+
+priv fn tabla(archivo: str, fuente: str) -> Vec<toml.Entry> fails { nucleo.ErrorMotor } {
+    let raiz = try { toml.parse(fuente)? } catch { e => fail mal("$archivo, línea ${e.line}: ${e.msg}") }
+    seccion(archivo, raiz)?
+}
+
+priv fn leer_general(fuente: str) -> Trabajos fails { nucleo.ErrorMotor } {
+    let t = Trabajos { nombre: "", areas: "", al_terminar: [], lista: [] }
+    for e in tabla("general.toml", fuente)? {
+        let donde = "general.toml: ${e.key}"
+        match e.key {
+            "nombre" => t.nombre = una_linea(texto(donde, e.value)?)
+            "areas" => t.areas = ruta(donde, e.value)?
+            "sin_clasificar" => t.sin_clasificar = carpeta(donde, e.value)?
+            "otras" => t.otras = carpeta(donde, e.value)?
+            "confianza_minima" => match e.value {
+                .Float(n) if n >= 0.0 && n <= 1.0 => t.confianza_minima = n
+                _ => fail mal("$donde debe ir de 0.0 a 1.0")
+            }
+            "reglas" => t.reglas = texto(donde, e.value)?
+            "ics" => t.ics = ruta(donde, e.value)?
+            "al_terminar" => t.al_terminar = ordenes(donde, e.value)?
+            _ => fail mal("$donde no existe")
+        }
+    }
+    if t.nombre.is_empty() { fail mal("general.toml: falta nombre, el de quien graba") }
+    if t.areas.is_empty() { fail mal("general.toml: falta areas, la carpeta de Obsidian con los trabajos") }
+    t
+}
+
+priv fn leer_trabajo(id: str, fuente: str) -> Trabajo fails { nucleo.ErrorMotor } {
+    let t = Trabajo { id: id.clone(), nombre: "", contexto: [], al_terminar: [] }
+    for e in tabla("$id.toml", fuente)? {
+        let donde = "$id.toml: ${e.key}"
+        match e.key {
+            "nombre" => t.nombre = carpeta(donde, e.value)?
+            "reglas" => t.reglas = texto(donde, e.value)?
+            "contexto" => { for x in lista(donde, e.value)? { t.contexto.push(ruta(donde, x)?) } }
+            "contexto_max" => match e.value {
+                .Int(n) if n > 0 => t.contexto_max = n.to_u64()
+                _ => fail mal("$donde debe ser un número de caracteres")
+            }
+            "ocupado" => t.ocupado = ruta(donde, e.value)?
+            "al_terminar" => t.al_terminar = ordenes(donde, e.value)?
+            "calendario" => {
+                let c = CalendarioPropio { nombre: "", url: "", clave: "" }
+                for x in seccion(donde, e.value)? {
+                    match x.key {
+                        "nombre" => c.nombre = texto(donde, x.value)?
+                        "url" => c.url = ruta(donde, x.value)?
+                        "clave" => c.clave = ruta(donde, x.value)?
+                        _ => fail mal("$donde.${x.key} no existe")
+                    }
+                }
+                if c.nombre.is_empty() || c.url.is_empty() || c.clave.is_empty() { fail mal("$donde necesita nombre, url y clave") }
+                t.calendario = .Some(c)
+            }
+            "banco" => {
+                let b = Banco { archivo: "", guardar: [] }
+                for x in seccion(donde, e.value)? {
+                    match x.key {
+                        "archivo" => b.archivo = ruta(donde, x.value)?
+                        "guardar" => b.guardar = orden(donde, x.value)?
+                        _ => fail mal("$donde.${x.key} no existe")
+                    }
+                }
+                if b.archivo.is_empty() { fail mal("$donde necesita archivo") }
+                t.banco = .Some(b)
+            }
+            _ => fail mal("$donde no existe")
+        }
+    }
+    if t.nombre.is_empty() { fail mal("$id.toml: falta nombre") }
+    t
+}
+
+/// Lee `Rutas.config()/trabajos/`. Sirve también para pintar los botones con que se elige trabajo.
+pub fn Trabajos.cargar(r: nucleo.Rutas) -> Trabajos needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    let dir = "${r.config}/trabajos"
+    let t = leer_general(leer("$dir/general.toml")?)?
+    let archivos = try { std.sys.Fs.list(dir)? } catch { e => fail mal("$dir: ${std.sys.IoKind.message(e.kind)}") }
+    for a in archivos {
+        if !a.name.ends_with(".toml") || a.name == "general.toml" { continue }
+        let id = std.text.strip_suffix(a.name, ".toml") ?? ""
+        if !nucleo.id_valido(id) || id == "otra" { fail mal("$dir/${a.name}: ese nombre no sirve para un trabajo") }
+        t.lista.push(leer_trabajo(id, leer("$dir/${a.name}")?)?)
+    }
+    t
+}

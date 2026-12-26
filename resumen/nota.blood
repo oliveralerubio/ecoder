@@ -1,0 +1,279 @@
+namespace resumen
+
+/// Una frase de la transcripción, lista para la nota.
+priv struct Linea { ms: u64, quien: str, texto: str }
+
+/// Quien graba sale con su nombre; un nombre sin confirmar, con «(?)».
+priv fn etiqueta(t: nucleo.Transcripcion, id: str, yo: str) -> str {
+    if id == "yo" { return yo.clone() }
+    for p in t.personas {
+        if p.id != id { continue }
+        let n = una_linea(p.nombre)
+        if n.is_empty() { return "Persona" }
+        return if p.dudosa && !n.ends_with("(?)") { "$n (?)" } else { n }
+    }
+    "Persona"
+}
+
+priv fn lineas_de(t: nucleo.Transcripcion, yo: str, vocabulario: Vec<str>) -> Vec<Linea> {
+    let salida: Vec<Linea> = []
+    for x in t.tramos {
+        let texto = una_linea(x.texto)
+        if texto.is_empty() || inventada(texto, vocabulario) { continue }
+        salida.push(Linea { ms: x.inicio_ms, quien: etiqueta(t, x.persona, yo), texto })
+    }
+    salida
+}
+
+/// Whisper rellena silencios con la lista de palabras de ayuda, con una palabra repetida o con una web suelta.
+priv fn inventada(texto: str, vocabulario: Vec<str>) -> bool {
+    let s = std.text.trim_bytes(std.text.lower(texto), { b => b == ' ' || b == '.' })
+    let sin_espacios = !s.contains(" ")
+    if sin_espacios && (s.starts_with("www.") || s.ends_with(".com") || s.ends_with(".org") || s.ends_with(".net")) { return true }
+    if s.starts_with("subtitles by ") || (s.starts_with("subtítulos ") && s.contains("amara")) { return true }
+    let partes: Vec<str> = []
+    let distintas: Vec<str> = []
+    let de_ayuda: u64 = 0
+    for p in s.split(",") {
+        let limpia = std.text.trim_bytes(p, { b => b == ' ' || b == '.' })
+        if limpia.is_empty() { continue }
+        if !distintas.contains(limpia) { distintas.push(limpia.clone()) }
+        if vocabulario.any({ v => std.text.lower(v) == limpia }) { de_ayuda += 1 }
+        partes.push(limpia)
+    }
+    if partes.len() >= 5 && distintas.len() <= 2 && partes[0].split(" ").len() <= 3 { return true }
+    de_ayuda >= 3 && de_ayuda * 2 >= partes.len()
+}
+
+priv fn texto_de(lineas: Vec<Linea>) -> str { std.text.join(["${marca(l.ms)} ${l.quien}: ${l.texto}" for l in lineas], "\n") }
+
+/// Un trozo de la grabación en milisegundos.
+@derive(std.Json, Eq, Copy)
+pub struct Trozo { pub desde: u64, pub hasta: u64 }
+
+priv fn reloj(s: str) -> Option<u64> {
+    let par = partir(s.trim(), ":")?
+    if !solo_digitos(par.0) || !solo_digitos(par.1) || par.1.len() != 2 || par.0.len() > 5 { return .None }
+    .Some(((numero(par.0)? * 60 + numero(par.1)?) * 1000).to_u64())
+}
+
+priv fn trozos(v: Vec<Intervalo>) -> Vec<Trozo> {
+    let salida: Vec<Trozo> = []
+    for x in v {
+        let .Some(a) = reloj(x.desde) else { continue }
+        let .Some(b) = reloj(x.hasta) else { continue }
+        if a <= b { salida.push(Trozo { desde: a, hasta: b + 1000 }) }
+    }
+    salida
+}
+
+/// Las líneas de dentro (o de fuera) de los trozos: así se reparte una grabación con dos reuniones.
+priv fn repartir(lineas: Vec<Linea>, v: Vec<Trozo>, dentro: bool) -> Vec<Linea> {
+    [l.clone() for l in lineas if v.any({ x => x.desde <= l.ms && l.ms < x.hasta }) == dentro]
+}
+
+/// Una sola tarea por resultado, con sus pasos sin repetir.
+priv fn agrupar_tareas(v: Vec<Tarea>) -> Vec<Tarea> {
+    let grupos: Vec<Tarea> = []
+    for t in v {
+        let g = Tarea { tarea: una_linea(t.tarea), fecha_limite: una_linea(t.fecha_limite), proyecto: una_linea(t.proyecto), pasos: [] }
+        if g.tarea.is_empty() { continue }
+        let i = grupos.find_index({ x => igual(x.tarea, g.tarea) && x.proyecto == g.proyecto && x.fecha_limite == g.fecha_limite }) ?? grupos.len()
+        if i == grupos.len() { grupos.push(g) }
+        for p in t.pasos {
+            let paso = sin_casilla(una_linea(p))
+            if !paso.is_empty() && !grupos[i].pasos.contains(paso) { grupos[i].pasos.push(paso) }
+        }
+    }
+    // Un paso que además viene como tarea suelta ya está contado.
+    [g.clone() for g in grupos if !g.fecha_limite.is_empty() || !g.pasos.is_empty() || !es_paso(grupos, g)]
+}
+
+priv fn es_paso(grupos: Vec<Tarea>, t: Tarea) -> bool {
+    grupos.any({ x => x.proyecto == t.proyecto && x.pasos.any({ p => igual(p, t.tarea) }) })
+}
+
+priv fn igual(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
+priv fn sin_casilla(s: str) -> str {
+    let sin_guion = sin_prefijo(s, "- ") ?? sin_prefijo(s, "* ") ?? s.clone()
+    let abre = sin_guion.starts_with("[")
+    if abre && partir(sin_guion, "] ") is .Some(par) && largo(par.0) == 2 { return par.1.clone() }
+    sin_guion
+}
+
+priv fn es_fecha(s: str) -> bool { (try std.time.parse_date(s)).is_ok() }
+
+/// Una tarea con el formato del plugin Tasks de Obsidian, o una viñeta si no lleva seguimiento.
+priv fn linea_tarea(t: Tarea, trabajo: str, etiquetas: Vec<str>, creada: str, seguimiento: bool, nota: str) -> str {
+    let detalle = ["  - $p" for p in t.pasos]
+    let salida = ""
+    if !seguimiento {
+        salida.push("- ${t.tarea}")
+        if !t.fecha_limite.is_empty() { salida.push(" (para: ${t.fecha_limite})") }
+    } else {
+        salida.push("- [ ] ${t.tarea}")
+        if t.pasos.len() > 1 {
+            let suma = std.crypto.sha256("$nota\n${t.tarea}\n${t.proyecto}\n${t.fecha_limite}\n")
+            let huella = std.text.to_hex([x for x in suma])
+            let ancla = "grupo-${huella[0..14]}"
+            salida.push(" [[$nota#^$ancla|${t.pasos.len()} puntos]]")
+            detalle[0].push(" ^$ancla")
+        }
+        salida.push(" #$trabajo")
+        if !t.proyecto.is_empty() && etiquetas.contains(t.proyecto) { salida.push(" #${t.proyecto}") }
+        salida.push(" ➕ $creada")
+        if es_fecha(t.fecha_limite) { salida.push(" 📅 ${t.fecha_limite}") }
+    }
+    for d in detalle { salida.push("\n$d") }
+    salida
+}
+
+priv fn vinetas(v: Vec<str>) -> str { if v.is_empty() { "—" } else { std.text.join(["- $x" for x in v], "\n") } }
+
+/// Lo que cambia de una nota a otra de la misma grabación.
+priv struct Portada {
+    id: str
+    trabajo: str
+    nombre_trabajo: str
+    /// `AAAA-MM-DD HH:MM`.
+    fecha: str
+    minutos: u64
+    seguimiento: bool
+    etiquetas: Vec<str>
+    /// Nombre del archivo, sin `.md`.
+    nota: str
+}
+
+priv fn nota_markdown(r: Recap, p: Portada, lineas: Vec<Linea>) -> str {
+    let creada = p.fecha[0..10].clone()
+    let tareas = [linea_tarea(t, p.trabajo, p.etiquetas, creada, p.seguimiento, p.nota) for t in r.mis_tareas]
+    let otros = ["**${c.persona}**: ${c.compromiso}" for c in r.compromisos_otros]
+    let personas = ["${wikilink(x.nombre)} — ${x.rol}" for x in r.personas]
+    let confianza = std.text.fmt_f64_fixed_ties_even(r.confianza, 2)
+    """
+    ---
+    tipo: "reunión"
+    fecha: ${std.json.encode(p.fecha)}
+    trabajo: ${std.json.encode(p.nombre_trabajo)}
+    duracion_min: ${p.minutos}
+    personas: ${lista_json([x.nombre.clone() for x in r.personas])}
+    clasificacion: ${std.json.encode("$confianza — ${r.motivo_clasificacion}")}
+    oido: ${std.json.encode(p.id)}
+    ---
+    # ${r.titulo}
+
+    ${p.fecha} · ${p.minutos} min · [[${p.nombre_trabajo} - Contexto|${p.nombre_trabajo}]]
+
+    ## Resumen
+    ${vinetas(r.resumen)}
+
+    ## Decisiones
+    ${vinetas(r.decisiones)}
+
+    ## Ideas clave
+    ${vinetas(r.ideas_clave)}
+
+    ## Mis tareas
+    ${if tareas.is_empty() { "—" } else { std.text.join(tareas, "\n") }}
+
+    ## Compromisos de otros
+    ${vinetas(otros)}
+
+    ## Personas
+    ${vinetas(personas)}
+
+    > [!note]- Transcripción automática
+    ${std.text.join(["> ${marca(l.ms)} ${l.quien}: ${l.texto}" for l in lineas], "\n")}
+
+    """
+}
+
+/// Como la escribe Obsidian: con un espacio tras cada coma.
+priv fn lista_json(v: Vec<str>) -> str { "[${std.text.join([std.json.encode(x) for x in v], ", ")}]" }
+
+priv const MIS_TAREAS: str = "## Mis tareas\n"
+
+/// Dónde empieza y acaba el cuerpo de «Mis tareas».
+priv fn seccion_tareas(nota: str) -> Option<(u64, u64)> {
+    let ini: u64 = 0
+    if !nota.starts_with(MIS_TAREAS) { ini = (nota.find("\n$MIS_TAREAS") catch { NotFound { .. } => return .None }) + 1 }
+    let desde_aqui = ini + MIS_TAREAS.len()
+    let fin = nota.len()
+    for corte in ["\n## ", "\n> [!note]"] {
+        // Se busca desde el salto de línea del título por si la sección está vacía.
+        if (try nota.find_from(corte, desde_aqui - 1)) is .Ok(i) && i + 1 < fin { fin = i + 1 }
+    }
+    .Some((desde_aqui, fin))
+}
+
+/// Una línea que el usuario sigue: con casilla, o un enlace a donde movió la tarea.
+priv fn con_seguimiento(l: str) -> bool {
+    if !l.starts_with("- ") { return false }
+    if sin_prefijo(l, "- [") is .Some(resto) && partir(resto, "] ") is .Some(par) && largo(par.0) == 1 { return true }
+    (l.contains("[[") && l.contains("#^")) || l.contains("|Seguimiento]]")
+}
+
+/// El texto de una tarea sin casilla, enlaces ni lo que lee el plugin Tasks al final.
+priv fn descripcion_tarea(l: str) -> str {
+    let s = sin_prefijo(l, "- [ ] ") ?? l.clone()
+    let fin = s.len()
+    for m in [" [[", " #", " ➕", " 📅"] { if (try s.find(m)) is .Ok(i) && i < fin { fin = i } }
+    s[0..fin].clone().trim()
+}
+
+/// Al rehacer una nota, las tareas que ya estaban mandan y solo se añaden las que no aparecen.
+priv fn conservar_tareas(nuevo: str, anterior: str) -> str {
+    let .Some(viejo) = seccion_tareas(anterior) else { return nuevo.clone() }
+    let .Some(actual) = seccion_tareas(nuevo) else { return nuevo.clone() }
+    let previas = anterior[viejo.0..viejo.1].clone()
+    if !previas.lines().any({ l => con_seguimiento(l) }) { return nuevo.clone() }
+    let cuerpo = std.text.trim_end(previas)
+    let conocidas = std.text.lower(cuerpo)
+    let nueva = false
+    for l in nuevo[actual.0..actual.1].clone().trim().split("\n") {
+        // Los pasos siguen a su tarea.
+        if !l.starts_with("  ") { nueva = l.starts_with("- [ ] ") && !conocidas.contains(std.text.lower(descripcion_tarea(l))) }
+        if nueva { cuerpo.push("\n$l") }
+    }
+    "${nuevo[0..actual.0]}$cuerpo\n\n${nuevo[actual.1..nuevo.len()]}"
+}
+
+/// Cambia la etiqueta de quien habla (`viejo`, con o sin «(?)») en una nota ya escrita. No toca ningún otro texto.
+priv fn cambiar_nombre(nota: str, viejo: str, nuevo: str) -> str {
+    let salida: Vec<str> = []
+    let zona = ""
+    let n: u64 = 0
+    for l in nota.split("\n") {
+        if n == 0 && l == "---" { zona = "portada" } else if zona.starts_with("portada") && l == "---" { zona = "" }
+        else if zona.starts_with("portada") && !l.starts_with(" ") { zona = if l.starts_with("personas:") { "portada personas" } else { "portada" } }
+        else if l.starts_with("## ") { zona = l.clone() }
+        else if l.starts_with("> [!note]- Transcripción automática") { zona = "transcripcion" }
+        n += 1
+        let cambiada: Option<str> = match zona {
+            "portada personas" => persona_portada(l, viejo, nuevo)
+            "## Personas" => cambio(l, "- ${wikilink(viejo)} — ", "- ${wikilink(nuevo)} — ")
+            "## Compromisos de otros" => cambio(l, "- **$viejo**: ", "- **$nuevo**: ")
+            "transcripcion" => match partir(l, "] ") {
+                .Some(par) if par.0.starts_with("> [") && reloj(desde(par.0, 3)).is_some() => cambio(l, "${par.0}] $viejo${if par.1.starts_with("$viejo (?): ") { " (?)" } else { "" }}: ", "${par.0}] $nuevo: ")
+                _ => .None
+            }
+            _ => .None
+        }
+        salida.push(cambiada ?? l.clone())
+    }
+    std.text.join(salida, "\n")
+}
+
+priv fn cambio(l: str, antes: str, despues: str) -> Option<str> {
+    if sin_prefijo(l, antes) is .Some(resto) { .Some("$despues$resto") } else { .None }
+}
+
+/// La lista `personas` en una línea, como se escribe, o en varias, como la deja Obsidian al editarla.
+priv fn persona_portada(l: str, viejo: str, nuevo: str) -> Option<str> {
+    if sin_prefijo(l, "personas: ") is .Some(json) {
+        let v: Vec<str> = std.json.decode<Vec<str>>(json) catch { std.json.Bad { .. } => return .None }
+        return if v.contains(viejo) { .Some("personas: ${lista_json([if x == viejo { nuevo.clone() } else { x.clone() } for x in v])}") } else { .None }
+    }
+    if l == "  - $viejo" || l == "  - \"$viejo\"" { .Some("  - ${std.json.encode(nuevo)}") } else { .None }
+}

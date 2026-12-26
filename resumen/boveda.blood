@@ -1,0 +1,166 @@
+namespace resumen
+
+/// Un proyecto abierto de un trabajo: `<trabajo>/Proyectos/<nombre>.md` con la propiedad `etiqueta`.
+@derive(std.Json, Eq)
+pub struct Proyecto { pub etiqueta: str, pub nombre: str, pub que_es: str }
+
+priv fn carpeta_trabajo(t: Trabajos, w: Trabajo) -> str { "${t.areas}/${w.nombre}" }
+
+priv fn carpeta_reuniones(t: Trabajos, trabajo: str) -> str {
+    match t.trabajo(trabajo) { .Some(w) => "${carpeta_trabajo(t, w)}/Reuniones", .None => "${t.areas}/${t.otras}" }
+}
+
+/// Las notas de proyecto que se pueden leer, sin las copias en conflicto de Syncthing.
+priv fn notas_proyecto(t: Trabajos, w: Trabajo) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let dir = "${carpeta_trabajo(t, w)}/Proyectos"
+    let salida: Vec<(str, str)> = []
+    if !existe(dir) { return salida }
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.ends_with(".md") || e.name.contains(".sync-conflict-") { continue }
+        if (try leer("$dir/${e.name}")) is .Ok(texto) { salida.push(("$dir/${e.name}", texto.clone())) }
+    }
+    salida
+}
+
+/// Una propiedad de la portada de una nota.
+priv fn propiedad_nota(nota: str, clave: str) -> str {
+    let portada = match partir(nota, "\n---") { .Some(par) => par.0.clone(), .None => nota.clone() }
+    for l in portada.split("\n") { if sin_prefijo(l, "$clave:") is .Some(v) { return v.trim().replace("\"", "").trim() } }
+    ""
+}
+
+priv fn proyectos(t: Trabajos, w: Trabajo) -> Vec<Proyecto> needs { std.sys.Fs } {
+    let salida: Vec<Proyecto> = []
+    for n in notas_proyecto(t, w) {
+        let etq = propiedad_nota(n.1, "etiqueta")
+        if etq.is_empty() || propiedad_nota(n.1, "estado") == "Hecho" { continue }
+        let que = ""
+        if partir(n.1, "## Qué es\n") is .Some(par) {
+            for l in par.1.split("\n") {
+                if !l.is_empty() {
+                    que = l.trim()
+                    break
+                }
+            }
+        }
+        salida.push(Proyecto { etiqueta: etq, nombre: tallo(n.0), que_es: que })
+    }
+    salida
+}
+
+/// Una entrada en «## Avances» de cada proyecto que recibió tareas de esta reunión, una sola vez.
+priv fn anotar_en_proyectos(t: Trabajos, w: Trabajo, r: Recap, nota: str, hoy: str) needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    let nombre = tallo(nota)
+    for n in notas_proyecto(t, w) {
+        let etq = propiedad_nota(n.1, "etiqueta")
+        let suyas = [x.tarea.clone() for x in r.mis_tareas if !etq.is_empty() && x.proyecto == etq]
+        if suyas.is_empty() || n.1.contains("[[$nombre]]") { continue }
+        let .Some(par) = partir(n.1, "## Avances") else { continue }
+        let resto = std.text.trim_start(par.1)
+        if resto.starts_with("_Sin entradas todavía") { resto = match partir(resto, "\n") { .Some(x) => std.text.trim_start(x.1), .None => "" } }
+        let entrada = "### ${nombre[0..10]} · Reunión: ${r.titulo}\n- Nota: [[$nombre]]\n"
+        for x in suyas { entrada.push("- Tarea nueva: $x\n") }
+        let texto = "${con_fecha(par.0, hoy)}## Avances\n\n$entrada"
+        if !resto.is_empty() { texto.push("\n$resto") }
+        guardar(n.0, texto)?
+    }
+}
+
+priv fn con_fecha(cabeza: str, hoy: str) -> str {
+    let lineas = cabeza.split("\n")
+    if lineas.find_index({ l => l.starts_with("actualizado: ") }) is .Some(i) { lineas[i] = "actualizado: $hoy" }
+    std.text.join(lineas, "\n")
+}
+
+priv fn ruta_contexto(t: Trabajos, w: Trabajo) -> str { "${carpeta_trabajo(t, w)}/${w.nombre} - Contexto.md" }
+
+/// Lo que ya se sabe de un trabajo. Un archivo que falta no impide clasificar con los demás.
+priv fn contexto(t: Trabajos, w: Trabajo) -> str needs { std.sys.Fs } {
+    let partes: Vec<str> = []
+    let archivos = w.contexto.clone()
+    if archivos.is_empty() { archivos.push(ruta_contexto(t, w)) }
+    for a in archivos { if (try leer(a)) is .Ok(s) { partes.push(s.clone()) } }
+    let todo = recortar(std.text.join(partes, "\n\n"), w.contexto_max)
+    if todo.is_empty() { "(todavía vacío)" } else { todo }
+}
+
+priv const SECCIONES: [str; 4] = ["Personas", "Proyectos y productos", "Glosario", "Decisiones vigentes"]
+
+priv fn nuevos_de(c: ContextoNuevo, i: u64) -> Vec<str> {
+    match i { 0 => c.personas.clone(), 1 => c.proyectos.clone(), 2 => c.glosario.clone(), _ => c.decisiones_vigentes.clone() }
+}
+
+/// Añade a `<trabajo> - Contexto.md` lo que aún no está. Devuelve cuántos datos.
+priv fn ampliar_contexto(t: Trabajos, w: Trabajo, r: Recap, nota: str) -> u64 needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    let ruta = ruta_contexto(t, w)
+    let texto = if existe(ruta) { leer(ruta)? } else {
+        let s = "# ${w.nombre} - Contexto\n\nBase de conocimientos de ${w.nombre}. La amplía sola cada resumen de reunión (oido) y sirve para reconocer de qué trabajo es cada reunión. Puedes editarla a mano: corrige o borra lo que no sirva.\n\n"
+        for x in SECCIONES { s.push("## $x\n\n") }
+        s
+    }
+    let conocido = std.text.lower(texto)
+    let total: u64 = 0
+    for i in 0..SECCIONES.len() {
+        let nuevos: Vec<str> = []
+        for x in nuevos_de(r.contexto_nuevo, i) {
+            let cabeza = std.text.lower(x.split("—")[0].split(" - ")[0].trim())
+            if cabeza.is_empty() || conocido.contains(cabeza) { continue }
+            conocido.push("\n$cabeza")
+            nuevos.push("- $x (de [[${tallo(nota)}]])")
+        }
+        if nuevos.is_empty() { continue }
+        total += nuevos.len()
+        texto = al_final_de(texto, "## ${SECCIONES[i]}", nuevos)
+    }
+    if total > 0 || !existe(ruta) { guardar(ruta, texto)? }
+    total
+}
+
+/// Añade líneas al final de una sección, que se crea si falta.
+priv fn al_final_de(texto: str, titulo: str, nuevos: Vec<str>) -> str {
+    let lineas = texto.split("\n")
+    let i = lineas.find_index({ l => l == titulo }) ?? {
+        return "${std.text.trim_end(texto)}\n\n$titulo\n\n${std.text.join(nuevos, "\n")}\n\n"
+    }
+    let fin = i + 1
+    while fin < lineas.len() && !lineas[fin].starts_with("## ") { fin += 1 }
+    let resto = std.text.join(lineas.slice(fin, lineas.len()), "\n")
+    let ultima = fin
+    while ultima > i + 1 && lineas[ultima - 1].trim().is_empty() { ultima -= 1 }
+    let salida = std.text.join(lineas.slice(0, ultima), "\n")
+    // Una sección vacía deja una línea en blanco tras su título.
+    if ultima == i + 1 { salida.push("\n") }
+    "$salida\n${std.text.join(nuevos, "\n")}\n\n$resto"
+}
+
+/// Deja lo nuevo de la reunión en el archivo del banco y quita lo que esa misma reunión hubiera dejado antes.
+/// Sin recap solo quita: la reunión resultó ser de otro trabajo.
+priv fn anotar_en_banco(b: Banco, r: Option<Recap>, nota: str) -> u64 needs { std.sys.Fs, Programas } fails { nucleo.ErrorMotor, ErrorPrograma } {
+    let antes = if existe(b.archivo) { leer(b.archivo)? } else { "# Recién llegado de las reuniones\n\n## Sin integrar\n" }
+    let nombre = tallo(nota)
+    // Fecha y hora: el título puede cambiar al rehacer la nota.
+    let huella = "(de «${recortar(nombre, 15)}"
+    let lineas = [l.clone() for l in std.text.trim_end(antes).split("\n") if !(l.starts_with("- ") && l.contains(huella))]
+    let nuevos: Vec<str> = []
+    if r is .Some(x) {
+        for i in 0..SECCIONES.len() {
+            for dato in nuevos_de(x.contexto_nuevo, i) { nuevos.push("- ${recortar(nombre, 10)} · ${SECCIONES[i]} · $dato (de «$nombre»)") }
+        }
+    }
+    if !lineas.contains("## Sin integrar") {
+        lineas.push("")
+        lineas.push("## Sin integrar")
+    }
+    let cabeza = std.text.trim_end(std.text.join(lineas, "\n"))
+    if !nuevos.is_empty() { cabeza.push(if lineas[lineas.len() - 1].starts_with("- ") { "\n" } else { "\n\n" }) }
+    let final = "$cabeza${std.text.join(nuevos, "\n")}\n"
+    if final != antes {
+        guardar(b.archivo, final)?
+        if !b.guardar.is_empty() {
+            let orden = b.guardar.clone()
+            orden.push("Reunión ${recortar(nombre, 15)}: ${plural(nuevos.len(), "dato")} sin integrar")
+            Programas.lanzar(orden)?
+        }
+    }
+    nuevos.len()
+}

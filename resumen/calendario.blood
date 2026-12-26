@@ -1,0 +1,182 @@
+namespace resumen
+
+/// Por qué falló un programa, sin direcciones ni claves.
+@derive(Show)
+pub struct ErrorPrograma { causa: str }
+
+/// Los programas del sistema que usa el resumen. En pruebas se sustituye.
+pub service Programas {
+    /// Baja lo que describe `opciones`, un archivo de configuración de curl: lleva direcciones secretas.
+    fn bajar(opciones: str) -> str fails { ErrorPrograma };
+    /// Lanza una orden y espera a que termine bien.
+    fn lanzar(orden: Vec<str>) fails { ErrorPrograma };
+}
+
+pub layer Programas.Sistema: Programas needs { std.sys.Process } {
+    fn bajar(opciones: str) -> str fails { ErrorPrograma } {
+        let cmd = std.sys.command("curl")
+        // -q va primero: ignora el ~/.curlrc del usuario.
+        for a in ["-q", "--config", "-"] { std.sys.arg(mut cmd, a) }
+        cmd.stderr = .Null
+        std.sys.timeout(mut cmd, 40000000000)
+        let salida = try {
+            let hijo = std.sys.spawn_stdin(cmd)?
+            let escrito = try hijo.write_all(opciones)
+            let o = hijo.close()?
+            if escrito is .Err(_) && o.status is .Code(0) { fail ErrorPrograma { causa: "curl no leyó sus opciones" } }
+            o
+        } catch { std.sys.IoError { kind, .. } => fail ErrorPrograma { causa: "curl: ${std.sys.IoKind.message(kind)}" }, _ => ? }
+        match salida.status {
+            .Code(0) => salida.stdout.clone()
+            .Code(c) => fail ErrorPrograma { causa: "curl terminó con el código $c" }
+            _ => fail ErrorPrograma { causa: "curl se cortó" }
+        }
+    }
+    fn lanzar(orden: Vec<str>) fails { ErrorPrograma } {
+        if orden.is_empty() { return }
+        let programa = orden[0].clone()
+        let cmd = std.sys.command(programa)
+        for i in 1..orden.len() { std.sys.arg(mut cmd, orden[i]) }
+        std.sys.timeout(mut cmd, 60000000000)
+        try { let _ = std.sys.Process.run(cmd)? } catch {
+            std.sys.IoError { kind, .. } => fail ErrorPrograma { causa: "$programa: ${std.sys.IoKind.message(kind)}" }
+            std.sys.Nonzero { output } => fail ErrorPrograma { causa: "$programa: ${recortar(una_linea("${output.stderr} ${output.stdout}"), 300)}" }
+        }
+    }
+}
+
+/// Diez minutos a cada lado: se entra antes o se empieza a grabar tarde.
+priv const MARGEN_S: i64 = 600
+
+priv fn entre_comillas(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// Las opciones de curl para una dirección. `.None` si no es una dirección https en una sola línea.
+priv fn opciones(url: str, datos: Vec<(str, str)>) -> Option<str> {
+    if !url.starts_with("https://") || una_linea(url) != url || url.contains(" ") { return .None }
+    let s = "silent\nfail\nlocation\nproto = \"=https\"\nproto-redir = \"=https\"\nmax-time = 30\nmax-filesize = 30000000\nurl = ${entre_comillas(url)}\n"
+    if !datos.is_empty() { s.push("get\n") }
+    for d in datos { s.push("data-urlencode = ${entre_comillas("${d.0}=${d.1}")}\n") }
+    .Some(s)
+}
+
+priv fn bajar(url: str, datos: Vec<(str, str)>) -> str needs { Programas } fails { ErrorPrograma } {
+    let .Some(o) = opciones(url, datos) else { fail ErrorPrograma { causa: "la dirección guardada no es https" } }
+    Programas.bajar(o)?
+}
+
+/// Lo que contesta el servicio propio de un trabajo que no deja compartir los detalles de su calendario.
+@derive(std.Json)
+priv struct EventoPropio {
+    start: str
+    end: str
+    title: Option<str> = .None
+    organizer: Option<str> = .None
+    guests: Option<Vec<str>> = .None
+    description: Option<str> = .None
+    my_status: Option<str> = .None
+}
+
+priv fn segundos(rfc3339: str) -> Option<i64> {
+    match try std.time.parse_rfc3339(rfc3339) { .Ok(t) => .Some(t.ns / 1000000000), .Err(_) => .None }
+}
+
+priv fn eventos_propios(json: str, calendario: str, lo: i64, hi: i64) -> Vec<Evento> fails { ErrorPrograma } {
+    let filas: Vec<EventoPropio> = try { std.json.decode<Vec<EventoPropio>>(json)? } catch { _ => fail ErrorPrograma { causa: "la respuesta no es la esperada" } }
+    let salida: Vec<Evento> = []
+    for f in filas {
+        let .Some(ini) = segundos(f.start) else { continue }
+        let .Some(fin) = segundos(f.end) else { continue }
+        if ini >= hi || fin <= lo || f.my_status == .Some("NO") { continue }
+        salida.push(Evento {
+            calendario: calendario.clone()
+            titulo: una_linea(f.title ?? "")
+            inicio: ini
+            organizador: f.organizer.clone() ?? ""
+            correos: [std.text.ascii_lower_str(g.trim()) for g in f.guests ?? [] if g.contains("@")]
+            nombres: []
+            descripcion: recortar(f.description ?? "", 600)
+        })
+    }
+    salida
+}
+
+priv struct Agenda {
+    eventos: Vec<Evento>
+    /// Calendarios que no se pudieron leer.
+    avisos: Vec<str>
+}
+
+priv fn secreto(ruta: str) -> str needs { std.sys.Fs } fails { ErrorPrograma } {
+    try { nucleo.leer(ruta)?.trim() } catch { e => fail ErrorPrograma { causa: e.causa } }
+}
+
+/// El desfase de este equipo a la hora de la reunión.
+priv fn zona_local(ms: u64) -> time.TimeZone needs { std.sys.Clock } {
+    time.TimeZone.fixed((std.sys.Clock.zone_offset(std.time.Timestamp { ns: ms.to_i64() * 1000000 }) ?? 0).to_i32(), "")
+}
+
+/// Los eventos que se cruzan con la reunión. Un calendario que falla queda en `avisos` y no impide leer los demás.
+priv fn agenda(m: nucleo.Reunion, t: Trabajos) -> Agenda needs { std.sys.Fs, std.sys.Clock, Programas } {
+    let a = Agenda { eventos: [], avisos: [] }
+    let lo = (m.inicio_ms / 1000).to_i64() - MARGEN_S
+    let hi = (fin_ms(m) / 1000).to_i64() + MARGEN_S
+    if existe(t.ics) {
+        let n: u64 = 0
+        for linea in (secreto(t.ics) ?? "").lines() {
+            let url = linea.trim()
+            if url.is_empty() || url.starts_with("#") { continue }
+            n += 1
+            try {
+                a.eventos.append_move(eventos_ics(bajar(url, [])?, lo, hi, zona_local(m.inicio_ms)))
+            } catch { e => a.avisos.push("calendario $n: ${e.causa}") }
+        }
+    }
+    for w in t.lista {
+        let con_detalles = false
+        if w.calendario is .Some(c) && existe(c.url) && existe(c.clave) {
+            try {
+                let json = bajar(secreto(c.url)?, [("k", secreto(c.clave)?), ("desde", rfc3339(lo)), ("hasta", rfc3339(hi))])?
+                a.eventos.append_move(eventos_propios(json, c.nombre, lo, hi)?)
+                con_detalles = true
+            } catch { e => a.avisos.push("calendario de ${w.nombre}: ${e.causa}") }
+        }
+        if con_detalles || !existe(w.ocupado) { continue }
+        try {
+            for e in eventos_propios(bajar(secreto(w.ocupado)?, [])?, "${w.nombre} (calendario de trabajo: solo dice ocupado)", lo, hi)? {
+                a.eventos.push(Evento { titulo: "Ocupado", ..e.clone() })
+            }
+        } catch { e => a.avisos.push("ocupado de ${w.nombre}: ${e.causa}") }
+    }
+    a
+}
+
+priv fn rfc3339(s: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: s * 1000000000 }) }
+
+priv fn fin_ms(m: nucleo.Reunion) -> u64 { std.num.max(m.fin_ms, m.inicio_ms + m.duracion_ms) }
+
+/// «ana.perez@x.com» → «Ana Perez». Solo si la dirección tiene pinta de nombre y apellido.
+priv fn nombre_de_correo(correo: str) -> Option<str> {
+    let par = partir(correo, "@")?
+    if par.1.ends_with("calendar.google.com") || !par.0.contains(".") { return .None }
+    let salida = ""
+    for parte in par.0.split(".") {
+        if parte.len() < 2 || !std.text.is_ascii_alpha(parte.byte(0)) { return .None }
+        if !salida.is_empty() { salida.push(" ") }
+        salida.push(std.text.ascii_upper_str(parte[0..1].clone()))
+        salida.push(parte[1..parte.len()])
+    }
+    .Some(salida)
+}
+
+/// Los nombres de los invitados a la reunión de esa hora, para sugerirlos al preguntar de quién es una voz.
+/// Nunca falla: sin calendario o sin red, la lista está vacía.
+pub fn invitados(m: nucleo.Reunion, r: nucleo.Rutas) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, Programas } {
+    let t = Trabajos.cargar(r) catch { nucleo.ErrorMotor.Permanente { .. } | nucleo.ErrorMotor.Temporal { .. } => return [] }
+    let salida: Vec<str> = []
+    for e in agenda(m, t).eventos {
+        let nombres = e.nombres.clone()
+        for c in e.correos { if nombre_de_correo(c) is .Some(n) { nombres.push(n.clone()) } }
+        for n in nombres { if !salida.contains(n) { salida.push(n.clone()) } }
+    }
+    salida
+}
