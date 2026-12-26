@@ -1,4 +1,4 @@
 Workspace {
-    members: ["nucleo", "personas"]
+    members: ["nucleo", "personas", "nube"]
     toolchain: "0.0.23"
 }

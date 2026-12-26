@@ -1,0 +1,45 @@
+namespace nube
+
+/// Audio enviado a un proveedor en un mes (`2026-01`).
+@derive(std.Json, Eq)
+pub struct Gasto {
+    pub mes: str
+    pub proveedor: str
+    pub ms: u64
+}
+
+@derive(std.Json)
+priv struct Consumo {
+    version: u64 = 1
+    gastos: Vec<Gasto>
+}
+
+pub fn ruta_consumo(r: nucleo.Rutas) -> str { "${r.datos}/consumo.json" }
+
+/// Lo enviado a cada proveedor, mes a mes. Vacío si no se ha enviado nada.
+pub fn consumo(ruta: str) -> Vec<Gasto> needs { std.sys.Fs } {
+    let texto = nucleo.leer(ruta) ?? ""
+    match try std.json.decode<Consumo>(texto) { .Ok(c) => c.gastos.clone(), .Err(_) => [] }
+}
+
+priv fn mes_actual() -> str needs { std.sys.Clock } {
+    let ahora = std.sys.Clock.wall()
+    let d = (std.time.local(ahora) ?? std.time.utc(ahora)).date
+    std.time.format_date(d)[0..7].clone()
+}
+
+priv fn anotar_envio(ruta: str, proveedor: str, ms: u64) needs { std.sys.Fs, std.sys.Clock } fails { nucleo.ErrorDisco, std.sys.IoError } {
+    nucleo.carpeta_privada(std.path.parent(ruta) ?? "/")?
+    let candado = std.sys.Fs.lock_path(ruta)?
+    defer std.sys.Fs.Lock.release(move candado)
+    let c = Consumo { gastos: consumo(ruta) }
+    let mes = mes_actual()
+    let hecho = false
+    for g in mut c.gastos {
+        if g.mes != mes || g.proveedor != proveedor { continue }
+        g.ms += ms
+        hecho = true
+    }
+    if !hecho { c.gastos.push(Gasto { mes: mes, proveedor: proveedor.clone(), ms: ms }) }
+    nucleo.guardar(ruta, std.json.encode(c))?
+}

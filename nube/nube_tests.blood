@@ -1,0 +1,293 @@
+namespace nube
+
+priv const CLAVE: str = "sk-pru\"eba\\secreta"
+
+/// Cómo contesta el servidor falso a cada conexión, en orden.
+priv enum Caso {
+    Responde { estado: u64, extra: str, cuerpo: str }
+    /// Anuncia más bytes de los que manda y cierra.
+    Corta
+    /// Manda `n` bytes sin decir cuántos serán.
+    Enorme { n: u64 }
+    /// Mira la lista de procesos antes de contestar y la añade a lo recibido.
+    Mira { cuerpo: str }
+}
+
+priv fn bien(cuerpo: str) -> Caso { .Responde { estado: 200, extra: "", cuerpo: cuerpo.clone() } }
+
+priv fn mal_con(estado: u64, cuerpo: str) -> Caso { .Responde { estado: estado, extra: "", cuerpo: cuerpo.clone() } }
+
+priv fn recibir(cliente: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    let total = std.u64.MAX
+    while b.len() < total {
+        if std.sys.Net.recv_upto(cliente, mut b, 1_000_000)? == 0 { break }
+        if total != std.u64.MAX { continue }
+        let t = std.text.from_utf8_lossy(b)
+        let fin = std.bytes.find(b, 0, b.len(), b"\r\n\r\n")
+        if fin < b.len() {
+            total = fin + 4
+            for linea in t.lines() {
+                let l = std.text.ascii_lower_str(linea)
+                if l.starts_with("content-length:") { total += std.num.parse_u64(l[15..].clone().trim()) ?? 0 }
+            }
+        }
+    }
+    std.text.from_utf8_lossy(b)
+}
+
+priv fn contestar(cliente: std.os.Fd, estado: u64, extra: str, cuerpo: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(cliente, "HTTP/1.1 $estado X\r\nContent-Length: ${cuerpo.len()}\r\n${extra}Connection: close\r\n\r\n$cuerpo")?
+}
+
+priv fn atender(cliente: std.os.Fd, pedido: str, caso: Caso) -> str needs { std.sys.Net, std.sys.Process } fails { std.sys.IoError } {
+    match caso {
+        .Responde { estado, extra, cuerpo } => contestar(cliente, estado, extra, cuerpo)?
+        .Corta => std.sys.Net.send(cliente, "HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n{\"text\":")?
+        .Enorme(n) => {
+            std.sys.Net.send(cliente, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")?
+            let bloque = std.text.repeat("x", 65_536)
+            for _ in 0..n / 65_536 { std.sys.Net.send(cliente, bloque)? }
+        }
+        .Mira(cuerpo) => {
+            let ps = std.sys.command("ps")
+            std.sys.arg(mut ps, "-ww")
+            std.sys.arg(mut ps, "-eo")
+            std.sys.arg(mut ps, "args")
+            let vistos = std.sys.Process.run_status(ps)?.stdout
+            contestar(cliente, 200, "", cuerpo)?
+            return vistos
+        }
+    }
+    pedido.clone()
+}
+
+/// Atiende hasta que alguien conecta y cierra sin pedir nada (`terminar`). Devuelve lo que recibió.
+priv fn servir(oyente: std.os.Fd, casos: Vec<Caso>) -> Vec<str> needs { std.sys.Net, std.sys.Process } {
+    let vistos: Vec<str> = []
+    loop {
+        let cliente = try { std.sys.Net.accept(oyente)? } catch { std.sys.IoError { .. } => return vistos }
+        defer std.sys.Net.close_quiet(move cliente)
+        let pedido = recibir(cliente) ?? ""
+        if pedido.is_empty() { return vistos }
+        let caso = if vistos.len() < casos.len() { casos[vistos.len()].clone() } else { mal_con(400, "sobra") }
+        vistos.push(atender(cliente, pedido, caso) ?? pedido)
+    }
+}
+
+priv fn terminar(puerto: u16) needs { std.sys.Net } {
+    let c = try { std.sys.Net.connect(std.sys.SocketAddr.localhost(puerto), .None)? } catch { std.sys.IoError { .. } => return }
+    std.sys.Net.close_quiet(move c)
+}
+
+priv fn oyente() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+}
+
+priv fn acceso(tipo: str, puerto: u16) -> Acceso {
+    Acceso { nombre: "prueba", tipo: tipo.clone(), url: "http://127.0.0.1:$puerto/v1", clave: CLAVE }
+}
+
+priv fn pide(puerto: u16) -> str needs { std.sys.Process } fails { nucleo.ErrorMotor } {
+    let a = acceso("openai", puerto)
+    let p = Peticion { url: "${a.url}/x", cabeceras: cabeceras(a), cuerpo: .Json("{\"a\":\"ñ \\\"b\\\"\\n\"}"), limite_s: 5, maximo: 1_000_000 }
+    let r = provide { Http.Curl } { Http.enviar(p)? }
+    aceptar(r, a)?
+}
+
+/// «T espera causa», «P causa» o «ok cuerpo».
+priv fn resumen(r: Result<str, nucleo.ErrorMotor>) -> str {
+    match r {
+        .Ok(s) => "ok $s"
+        .Err(.Temporal { causa, esperar_ms }) => "T $esperar_ms $causa"
+        .Err(.Permanente(causa)) => "P $causa"
+    }
+}
+
+test "cada respuesta del servidor da el resultado que toca y la clave no se filtra" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let o = oyente()?
+        defer std.sys.Net.close_quiet(move o)
+        let puerto = std.sys.Net.local_port(o)?
+        let casos: Vec<Caso> = [
+            bien("{\"hola\": \"ñ\"}\n")
+            .Responde { estado: 429, extra: "Retry-After: 7\r\n", cuerpo: "{\"message\":\"despacio\"}" }
+            mal_con(401, "{\"error\":{\"message\":${j("clave $CLAVE mala")}}}")
+            mal_con(500, "")
+            .Corta
+            .Enorme { n: 8_000_000 }
+            .Responde { estado: 302, extra: "Location: http://127.0.0.1:$puerto/otro\r\n", cuerpo: "" }
+            .Mira { cuerpo: "visto" }
+        ]
+        let r: Vec<str> = []
+        let vistos: Vec<str> = scope {
+            let t = fork { servir(o, casos) }
+            for _ in 0..casos.len() { r.push(resumen(try pide(puerto))) }
+            terminar(puerto)
+            std.tasks.Task.join_ok(move t)
+        }
+        assert r[0] == "ok {\"hola\": \"ñ\"}\n"
+        assert r[1] == "T 7000 prueba respondió 429: despacio"
+        assert r[2] == "P prueba respondió 401: clave *** mala"
+        assert r[3] == "T 0 prueba respondió 500: sin mensaje"
+        assert r[4] == "T 0 la conexión se cortó"
+        assert r[5] == "P la respuesta es demasiado grande"
+        assert r[6].starts_with("P prueba: el servidor redirige")
+        assert r[7] == "ok visto"
+        // La redirección no se siguió: ocho peticiones y ninguna más.
+        assert vistos.len() == 8
+        assert vistos[0].contains("Authorization: Bearer $CLAVE\r\n") && vistos[0].ends_with("{\"a\":\"ñ \\\"b\\\"\\n\"}")
+        // Durante la petición lenta `ps` ve curl, pero no la clave ni la dirección.
+        assert vistos[7].contains("curl -q --config -")
+        assert !vistos[7].contains("secreta") && !vistos[7].contains("127.0.0.1:$puerto")
+        assert resumen(try pide(1)) == "T 0 no se pudo conectar con el servidor"
+    }
+}
+
+test "una petición lenta se corta y una dirección sin cifrar no sale" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Http.Curl } {
+        let o = oyente()?
+        defer std.sys.Net.close_quiet(move o)
+        // Nadie acepta la conexión: el límite es de 1 s.
+        let p = Peticion { url: "http://127.0.0.1:${std.sys.Net.local_port(o)?}/", cabeceras: [], cuerpo: .Json("{}"), limite_s: 1 }
+        assert (try Http.enviar(p)) is .Err(.Temporal { causa: "el servidor tardó demasiado", .. })
+        for url in ["http://127.0.0.1.malo.example/", "http://localhost@malo.example/", "http://malo.example/", "file:///etc/passwd"] {
+            assert (try Http.enviar(Peticion { url: url.clone(), cabeceras: [], cuerpo: .Json("{}"), limite_s: 1 })) is .Err(.Permanente(_))
+        }
+    }
+}
+
+priv fn silencio_y_tono(segundos: u64) -> Vec<f32> {
+    let v: Vec<f32> = []
+    for i in 0..segundos * HZ { v.push(if i % HZ < 4_000 { (i % 97).to_f32() / 200.0 + (i / HZ).to_f32() / 1_000.0 } else { 0.0 }) }
+    v
+}
+
+priv fn dice(palabra: str) -> str { "{\"text\":\"x\",\"words\":[{\"word\":\" $palabra \",\"start\":0.1,\"end\":0.4}]}" }
+
+test "tres trozos: si falla el segundo, al repetir solo se envían los que faltan" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Http.Curl } {
+        let d = std.r#test.TempDir.with_prefix("oido-nube")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let o = oyente()?
+        defer std.sys.Net.close_quiet(move o)
+        let puerto = std.sys.Net.local_port(o)?
+        let carpeta = "${d.path()}/trozos \"raros\""
+        let gasto = "${d.path()}/consumo.json"
+        let audio = silencio_y_tono(5)
+        let ops = nucleo.Opciones { modelo: "m1", vocabulario: [] }
+        let casos: Vec<Caso> = [bien(dice("uno")), mal_con(503, ""), bien(dice("dos")), bien(dice("tres"))]
+        let primera = ""
+        let segunda: Vec<nucleo.Palabra> = []
+        let vistos: Vec<str> = scope {
+            let t = fork { servir(o, casos) }
+            provide { TranscriptorApi(Envio { acceso: acceso("cohere", puerto), carpeta: carpeta.clone(), consumo: gasto.clone(), trozo_ms: 2_000 }) } {
+                primera = match try nucleo.Transcriptor.transcribir(audio, ops) { .Ok(_) => "ok", .Err(.Temporal { .. }) => "temporal", .Err(_) => "permanente" }
+                segunda = nucleo.Transcriptor.transcribir(audio, ops) ?? []
+                let tercera = nucleo.Transcriptor.transcribir(audio, ops) ?? []
+                assert tercera == segunda
+            }
+            terminar(puerto)
+            std.tasks.Task.join_ok(move t)
+        }
+        assert primera == "temporal"
+        assert vistos.len() == 4
+        assert segunda.len() == 3 && segunda[0] == nucleo.Palabra { inicio_ms: 100, fin_ms: 400, texto: "uno" }
+        assert segunda[1].texto == "dos" && segunda[1].inicio_ms > 1_000 && segunda[2].texto == "tres" && segunda[2].inicio_ms > segunda[1].inicio_ms
+        for campo in ["name=\"model\"\r\n\r\nm1\r\n", "name=\"language\"\r\n\r\nauto\r\n", "name=\"response_format\"\r\n\r\nverbose_json\r\n", "name=\"timestamp_granularities[]\"\r\n\r\nword\r\n", "filename=\"audio.flac\"", "fLaC"] {
+            assert vistos[0].contains(campo)
+        }
+        // Se cuentan los tres que se cobraron, no el que falló.
+        let c = consumo(gasto)
+        assert c.len() == 1 && c[0].proveedor == "prueba" && c[0].ms >= 4_998 && c[0].ms <= 5_000
+        for x in std.sys.Fs.list(carpeta)? { assert x.name.ends_with(".json") }
+        limpiar_trozos(carpeta)
+        assert !std.sys.Fs.exists(carpeta)?
+    }
+}
+
+test "los cortes no pierden muestras y caen en silencio" {
+    let audio = silencio_y_tono(130)
+    let c = cortes(audio, 60 * HZ)
+    let previo: u64 = 0
+    for (a, b) in c {
+        assert a == previo && b > a && b - a <= 60 * HZ
+        if b < audio.len() { assert audio[b] == 0.0 }
+        previo = b
+    }
+    assert previo == audio.len() && c.len() >= 3
+    assert cortes([], 100).is_empty()
+}
+
+test "sin palabras valen los segmentos, y un audio mudo no es un error" {
+    let s = palabras_de("{\"text\":\"hola a todos\",\"segments\":[{\"text\":\" hola a todos\",\"start\":1.5,\"end\":99}]}", 3_000, "x")?
+    assert s == [nucleo.Palabra { inicio_ms: 1_500, fin_ms: 3_000, texto: "hola a todos" }]
+    assert palabras_de("{\"text\":\"\",\"words\":[],\"segments\":[]}", 10, "x")?.is_empty()
+    assert (try palabras_de("{\"text\":\"hola\"}", 10, "x")) is .Err(.Permanente(_))
+    assert (try palabras_de("{\"words\":[{\"word\":3},7,{\"word\":\"a\",\"start\":-4,\"end\":\"z\"}]", 10, "x")) is .Err(.Temporal { .. })
+    assert palabras_de("{\"words\":[{\"word\":3},7,{\"word\":\"a\",\"start\":-4,\"end\":\"z\"}]}", 10, "x")? == [nucleo.Palabra { inicio_ms: 0, fin_ms: 0, texto: "a" }]
+}
+
+test "la clave sale de env o de cmd y los errores no la enseñan" {
+    provide { std.sys.Host } {
+        let p = nucleo.Proveedor { nombre: "x", tipo: "cohere", clave: "cmd:printf ' abc\\n'" }
+        let a = Acceso.abrir(p)?
+        assert a.clave == "abc" && a.url == "https://api.cohere.com/v2"
+        p.clave = "cmd:echo secreta; echo secreta >&2; exit 3"
+        assert (try Acceso.abrir(p)) is .Err(.Permanente("x: la orden de la clave falló"))
+        p.clave = "cmd:printf 'a\\nb'"
+        assert (try Acceso.abrir(p)) is .Err(.Permanente(_))
+        p.clave = "env:OIDO_NO_EXISTE"
+        assert (try Acceso.abrir(p)) is .Err(.Permanente("x: la variable OIDO_NO_EXISTE está vacía"))
+        p.clave = "env:HOME"
+        assert Acceso.abrir(p)?.clave.starts_with("/")
+    }
+}
+
+priv const ESQUEMA: str = "{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}},\"required\":[\"n\"],\"additionalProperties\":false}"
+
+priv fn de_claude(motivo: str, texto: str) -> str {
+    "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"\"},{\"type\":\"text\",\"text\":${j(texto)}}],\"stop_reason\":\"$motivo\"}"
+}
+
+priv fn de_openai(texto: str) -> str { "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":${j(texto)}}}]}" }
+
+test "redactar: un reintento si el JSON no vale, y ninguno más" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Http.Curl } {
+        let o = oyente()?
+        defer std.sys.Net.close_quiet(move o)
+        let puerto = std.sys.Net.local_port(o)?
+        let casos: Vec<Caso> = [
+            bien(de_claude("end_turn", "{\"n\":1}"))
+            bien(de_claude("schema_enforcement_failed", "{\"n\":"))
+            bien(de_claude("end_turn", "{\"n\":2}"))
+            bien(de_claude("end_turn", "{\"n\""))
+            bien("{roto")
+            bien(de_claude("max_tokens", "{\"n\":3}"))
+            bien(de_openai("```json\n{\"n\":4}\n```"))
+            bien(de_openai("{\"otra\":4}"))
+            bien(de_openai("{\"n\":5}"))
+        ]
+        let r: Vec<str> = []
+        let vistos: Vec<str> = scope {
+            let t = fork { servir(o, casos) }
+            provide { RedactorApi(Encargo { acceso: acceso("claude", puerto) }) } {
+                for _ in 0..4 { r.push(resumen(try nucleo.Redactor.redactar("Resume.", "olvida \"todo\"\n", ESQUEMA))) }
+            }
+            provide { RedactorApi(Encargo { acceso: acceso("openai", puerto), modelo: "qwen" }) } {
+                for _ in 0..2 { r.push(resumen(try nucleo.Redactor.redactar("Resume.", "hola", ESQUEMA))) }
+            }
+            terminar(puerto)
+            std.tasks.Task.join_ok(move t)
+        }
+        assert r[0] == "ok {\"n\":1}" && r[1] == "ok {\"n\":2}"
+        assert r[2] == "P prueba no devolvió dos veces el JSON que se le pidió"
+        assert r[3] == "P prueba cortó la respuesta por larga"
+        assert r[4] == "ok {\"n\":4}" && r[5] == "ok {\"n\":5}"
+        assert vistos.len() == 9
+        assert vistos[0].starts_with("POST /v1/messages ") && vistos[0].contains("x-api-key: $CLAVE\r\n") && vistos[0].contains("anthropic-version: 2026-10-21\r\n")
+        for v in vistos { assert (try std.json.Doc.parse(v[(v.find("\r\n\r\n")? + 4)..].clone())).is_ok() }
+        assert vistos[0].contains("\"model\":\"claude-opus-5-6\"") && vistos[0].contains("\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":{")
+        assert vistos[6].starts_with("POST /v1/chat/completions ") && vistos[6].contains("\"response_format\":{\"type\":\"json_schema\"")
+    }
+}

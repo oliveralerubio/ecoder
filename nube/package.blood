@@ -1,0 +1,5 @@
+/// Transcribir y redactar con APIs: HTTPS con `curl`, claves y minutos enviados.
+Package {
+    name: "nube"
+    deps: [Dep { name: "nucleo", source: .Workspace }, Dep { name: "flac", source: .Blood }]
+}

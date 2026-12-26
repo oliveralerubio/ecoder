@@ -1,0 +1,41 @@
+namespace nube
+
+priv const HZ: u64 = 16_000
+/// Donde se busca el silencio: el último minuto de cada trozo.
+priv const BUSCAR: u64 = 60 * 16_000
+priv const VENTANA: u64 = 4_800
+
+/// Parte el audio en trozos de `maximo` muestras o menos, por el punto más callado (el último, si empatan) cerca del final de cada uno.
+priv fn cortes(muestras: [f32], maximo: u64) -> Vec<(u64, u64)> {
+    let salida: Vec<(u64, u64)> = []
+    let desde: u64 = 0
+    while muestras.len() - desde > maximo {
+        let fin = desde + maximo
+        let i = fin - std.num.min(BUSCAR, maximo / 2)
+        let mejor = fin
+        let menor: f64 = std.f64.INFINITY
+        while i + VENTANA <= fin {
+            let energia: f64 = 0.0
+            for k in i..i + VENTANA { energia += (muestras[k] * muestras[k]).to_f64() }
+            if energia <= menor {
+                menor = energia
+                mejor = i + VENTANA / 2
+            }
+            i += VENTANA / 2
+        }
+        salida.push((desde, mejor))
+        desde = mejor
+    }
+    if desde < muestras.len() { salida.push((desde, muestras.len())) }
+    salida
+}
+
+priv fn a_flac(muestras: [f32]) -> Vec<u8> fails { nucleo.ErrorMotor } {
+    let pcm = std.bytes.Bytes.with_capacity(muestras.len() * 2)
+    for x in muestras {
+        let v = (x * 32_767.0).to_i32()
+        pcm.push_u16_le(std.num.clamp(v, -32_768, 32_767).to_u16())
+    }
+    let formato = flac.Format { sample_rate: 16_000, channels: 1, bits_per_sample: 16 }
+    try { flac.encode(formato, pcm)? } catch { _ => fail permanente("no se pudo comprimir el audio") }
+}

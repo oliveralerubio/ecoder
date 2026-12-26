@@ -1,0 +1,48 @@
+namespace nube
+
+/// Un proveedor listo para usar, con su clave ya leída. No se puede mostrar a propósito.
+pub struct Acceso {
+    pub nombre: str
+    /// `cohere`, `openai` o `claude`.
+    pub tipo: str
+    pub url: str
+    priv clave: str
+}
+
+/// Lee la clave de `env:` o `cmd:`. Se llama una vez por proceso, justo antes de usar el proveedor.
+pub fn Acceso.abrir(p: nucleo.Proveedor) -> Acceso needs { std.sys.Env, std.sys.Process } fails { nucleo.ErrorMotor } {
+    let url = if !p.url.is_empty() { p.url.clone() } else if p.tipo == "cohere" { "https://api.cohere.com/v2" } else { "https://api.anthropic.com/v1" }
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    Acceso { nombre: p.nombre.clone(), tipo: p.tipo.clone(), url: url, clave: leer_clave(p)? }
+}
+
+priv fn leer_clave(p: nucleo.Proveedor) -> str needs { std.sys.Env, std.sys.Process } fails { nucleo.ErrorMotor } {
+    // Un servidor propio, como Ollama, no pide clave.
+    if p.clave.is_empty() { return "" }
+    let clave = ""
+    if p.clave.starts_with("env:") {
+        let variable = p.clave[4..].clone()
+        clave = (std.sys.Env.var(variable) ?? "").trim()
+        if clave.is_empty() { fail permanente("${p.nombre}: la variable $variable está vacía") }
+    } else if p.clave.starts_with("cmd:") {
+        let orden = std.sys.shell_command(p.clave[4..].clone())
+        std.sys.timeout(mut orden, 30_000_000_000)
+        let r = try { std.sys.Process.run_status(orden)? } catch { _ => fail permanente("${p.nombre}: no se pudo ejecutar la orden de la clave") }
+        // Lo que escribió la orden no se copia: puede ser la clave.
+        if r.timed_out || r.status != .Code(0) { fail permanente("${p.nombre}: la orden de la clave falló") }
+        clave = r.stdout.trim()
+        if clave.is_empty() { fail permanente("${p.nombre}: la orden de la clave no devolvió nada") }
+    } else {
+        fail permanente("${p.nombre}: clave debe ser env:VARIABLE o cmd:orden")
+    }
+    for i in 0..clave.len() {
+        if clave.byte(i) < 33 || clave.byte(i) > 126 { fail permanente("${p.nombre}: la clave tiene caracteres que no valen") }
+    }
+    clave
+}
+
+priv fn cabeceras(a: Acceso) -> Vec<str> {
+    if a.tipo == "claude" { return ["x-api-key: ${a.clave}", "anthropic-version: 2026-10-21"] }
+    if a.clave.is_empty() { return [] }
+    ["Authorization: Bearer ${a.clave}"]
+}

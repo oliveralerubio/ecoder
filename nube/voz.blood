@@ -1,0 +1,120 @@
+namespace nube
+
+pub struct Envio {
+    pub acceso: Acceso
+    /// Donde guardar cada trozo ya transcrito, para no pagarlo dos veces. Sirve la misma para las dos pistas.
+    /// Quien llama la vacía con `limpiar_trozos` cuando la transcripción está a salvo.
+    pub carpeta: str
+    /// `ruta_consumo(rutas)`.
+    pub consumo: str
+    /// Diez minutos ocupan 19,2 MB sin comprimir: ningún trozo llega a los 20 MB.
+    pub trozo_ms: u64 = 600_000
+}
+
+/// Transcribe con Cohere o con cualquier API compatible con OpenAI, según `acceso.tipo`.
+pub layer TranscriptorApi(move e: Envio): nucleo.Transcriptor needs { Http, std.sys.Fs, std.sys.Clock } {
+    fn transcribir(muestras: [f32], opciones: nucleo.Opciones) -> Vec<nucleo.Palabra> fails { nucleo.ErrorMotor } {
+        if e.acceso.tipo != "cohere" && e.acceso.tipo != "openai" { fail permanente("${e.acceso.nombre} no transcribe audio") }
+        try { nucleo.carpeta_privada(e.carpeta)? } catch { x => fail temporal(x.causa) }
+        let salida: Vec<nucleo.Palabra> = []
+        for (desde, hasta) in cortes(muestras, std.num.max(e.trozo_ms, 1_000) * HZ / 1_000) {
+            let inicio_ms = desde * 1_000 / HZ
+            for p in trozo(e, muestras[desde..hasta], opciones)? {
+                salida.push(nucleo.Palabra { inicio_ms: p.inicio_ms + inicio_ms, fin_ms: p.fin_ms + inicio_ms, texto: p.texto.clone() })
+            }
+        }
+        salida
+    }
+}
+
+/// Las palabras de un trozo, con el tiempo contado desde su principio.
+priv fn trozo(e: Envio, muestras: [f32], o: nucleo.Opciones) -> Vec<nucleo.Palabra> needs { Http, std.sys.Fs, std.sys.Clock } fails { nucleo.ErrorMotor } {
+    let audio = a_flac(muestras)?
+    let campos = campos_de(e.acceso, o)
+    // El nombre sale del audio y de lo que se pide: otro modelo u otra pista no reutilizan este resultado.
+    let h = std.hash.Blake3.new()
+    h.update(audio)
+    h.update(e.acceso.url)
+    for (nombre, valor) in campos { h.update("\n$nombre=$valor") }
+    let base = "${e.carpeta}/trozo-${std.enc.hex_32(h.finish())[0..24]}"
+    if (try nucleo.leer("$base.json")) is .Ok(texto) {
+        if (try std.json.decode<Vec<nucleo.Palabra>>(texto)) is .Ok(hechas) { return hechas.clone() }
+    }
+    let duracion_ms = muestras.len() * 1_000 / HZ
+    let archivo = "$base.flac"
+    let r = {
+        defer std.sys.Fs.remove_tree(archivo) ?? ()
+        try { std.sys.Fs.write(archivo, audio)? } catch { x => fail temporal("no se pudo guardar el audio: ${std.sys.IoKind.message(x.kind)}") }
+        Http.enviar(Peticion {
+            url: "${e.acceso.url}/audio/transcriptions"
+            cabeceras: cabeceras(e.acceso)
+            cuerpo: .Formulario { campos: campos, archivo: archivo.clone() }
+            limite_s: 900
+        })?
+    }
+    let cuerpo = aceptar(r, e.acceso)?
+    // El contador es informativo: si no se puede escribir, la transcripción sigue.
+    let _ = anotar_envio(e.consumo, e.acceso.nombre, duracion_ms) ?? ()
+    let palabras = palabras_de(cuerpo, duracion_ms, e.acceso.nombre)?
+    try { nucleo.guardar("$base.json", std.json.encode(palabras))? } catch { x => fail temporal(x.causa) }
+    palabras
+}
+
+priv fn campos_de(a: Acceso, o: nucleo.Opciones) -> Vec<(str, str)> {
+    let campos: Vec<(str, str)> = [("model", o.modelo.clone()), ("response_format", "verbose_json"), ("timestamp_granularities[]", "word")]
+    let automatico = o.idioma.is_empty() || o.idioma == "auto"
+    if a.tipo == "cohere" {
+        campos.push(("language", if automatico { "auto" } else { o.idioma.clone() }))
+        return campos
+    }
+    campos.push(("timestamp_granularities[]", "segment"))
+    if !automatico { campos.push(("language", o.idioma.clone())) }
+    if !o.vocabulario.is_empty() { campos.push(("prompt", std.text.join(o.vocabulario, ", "))) }
+    campos
+}
+
+/// Lee `words` o, si no viene, `segments`. Los tiempos se recortan a la duración del trozo.
+priv fn palabras_de(cuerpo: str, duracion_ms: u64, nombre: str) -> Vec<nucleo.Palabra> fails { nucleo.ErrorMotor } {
+    let doc = try { std.json.Doc.parse(cuerpo)? } catch { _ => fail temporal("$nombre dio una respuesta que no se entiende") }
+    let raiz = doc.root()
+    let salida = lista_de(raiz, "words", "word", duracion_ms)
+    if salida.is_empty() { salida = lista_de(raiz, "segments", "text", duracion_ms) }
+    if !salida.is_empty() { return salida }
+    let .Some(t) = raiz.get("text") else { fail temporal("$nombre dio una respuesta que no se entiende") }
+    if !(t.as_str() ?? "").trim().is_empty() { fail permanente("$nombre no dice cuándo se dijo cada palabra con ese modelo; elige otro") }
+    salida
+}
+
+priv fn lista_de(raiz: std.json.DocNode, lista: str, campo: str, duracion_ms: u64) -> Vec<nucleo.Palabra> {
+    let salida: Vec<nucleo.Palabra> = []
+    let .Some(nodo) = raiz.get(lista) else { return salida }
+    if !nodo.is_array() { return salida }
+    let it = nodo.elems()
+    while it.next(nodo) is .Some(x) {
+        let texto = (textos(x, campo) ?? "").trim()
+        if texto.is_empty() { continue }
+        let inicio = std.num.min(milis(x, "start"), duracion_ms)
+        let fin = std.num.min(milis(x, "end"), duracion_ms)
+        salida.push(nucleo.Palabra { inicio_ms: inicio, fin_ms: std.num.max(inicio, fin), texto: texto })
+    }
+    salida
+}
+
+priv fn textos(n: std.json.DocNode, campo: str) -> Option<str> {
+    let .Some(x) = n.get(campo) else { return .None }
+    x.as_str()
+}
+
+/// Segundos a milisegundos. Lo negativo queda en 0.
+priv fn milis(n: std.json.DocNode, campo: str) -> u64 {
+    let .Some(x) = n.get(campo) else { return 0 }
+    ((x.as_f64() ?? 0.0) * 1_000.0).round().to_u64()
+}
+
+/// Borra los trozos guardados y la carpeta si queda vacía. Llámala con la transcripción ya en disco.
+pub fn limpiar_trozos(carpeta: str) needs { std.sys.Fs } {
+    for x in std.sys.Fs.list(carpeta) ?? [] {
+        if x.name.starts_with("trozo-") { std.sys.Fs.remove("$carpeta/${x.name}") ?? () }
+    }
+    std.sys.Fs.remove(carpeta) ?? ()
+}
