@@ -1,0 +1,71 @@
+namespace motor
+
+/// Lo que se sabe de una pista: qué se dijo y quién hablaba.
+priv struct Pista {
+    palabras: Vec<nucleo.Palabra>
+    turnos: Vec<nucleo.Turno>
+}
+
+/// Una persona ya identificada, y el hablante que era en su pista.
+priv struct Quien {
+    hablante: u32
+    persona: nucleo.Persona
+}
+
+/// La persona de cada palabra. Una sin turno cerca va con la anterior, o con la siguiente si es la primera:
+/// perder quién habla en una palabra suelta es mejor que inventar otra persona.
+priv fn ids(p: Pista, quienes: Vec<Quien>, solo: str) -> Vec<str> {
+    if !solo.is_empty() { return [solo.clone() for _x in p.palabras] }
+    let crudos = personas.asignar(p.palabras, p.turnos)
+    let salida: Vec<str> = []
+    let ultimo: u32 = 0
+    for h in crudos { if h != 0 { ultimo = h; break } }
+    for h in crudos {
+        if h != 0 { ultimo = h }
+        let id = ""
+        for q in quienes { if q.hablante == ultimo { id = q.persona.id.clone() } }
+        salida.push(id)
+    }
+    salida
+}
+
+/// Quita a quien no dice nada y numera a los desconocidos por orden de aparición.
+priv fn ordenar_personas(tramos: Vec<nucleo.Tramo>, todas: Vec<nucleo.Persona>) -> Vec<nucleo.Persona> {
+    let salida: Vec<nucleo.Persona> = []
+    let n: u64 = 0
+    for t in tramos {
+        if salida.any({ p => p.id == t.persona }) { continue }
+        for p in todas {
+            if p.id != t.persona { continue }
+            let x = p.clone()
+            if x.nombre.is_empty() {
+                n += 1
+                x.nombre = "Persona $n"
+            }
+            salida.push(x)
+        }
+    }
+    salida
+}
+
+/// Palabras seguidas como turnos de `hablante`: para saber cuándo hablaba quien graba.
+priv fn turnos_de(palabras: Vec<nucleo.Palabra>, hablante: u32) -> Vec<nucleo.Turno> {
+    let salida: Vec<nucleo.Turno> = []
+    for p in palabras {
+        let n = salida.len()
+        if n > 0 && p.inicio_ms <= salida[n - 1].fin_ms + 300 { salida[n - 1].fin_ms = std.num.max(salida[n - 1].fin_ms, p.fin_ms) }
+        else { salida.push(nucleo.Turno { hablante, inicio_ms: p.inicio_ms, fin_ms: std.num.max(p.inicio_ms, p.fin_ms) }) }
+    }
+    salida
+}
+
+priv fn cortar(muestras: [f32], turnos: Vec<nucleo.Turno>, hablante: u32) -> Vec<f32> {
+    let salida: Vec<f32> = []
+    for t in turnos {
+        if t.hablante != hablante { continue }
+        let a = std.num.min<u64>(t.inicio_ms * 16, muestras.len())
+        let b = std.num.min<u64>(t.fin_ms * 16, muestras.len())
+        for x in muestras[a..b] { salida.push(x) }
+    }
+    salida
+}

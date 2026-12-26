@@ -546,6 +546,13 @@ priv fn Servicio.termina_hijo(mut s: Servicio, fd: u64) needs { std.sys.Host, Li
         .Pregunta { .. } => if boton == "grabar" { s.hacer(t, s.maquina.ordenar(t, .Grabar)) }
         .Lista { nota } => if boton == "abrir" { s.lanzar(orden_abrir(nota), .Suelto, 10 * SEGUNDO) }
         .Falla { id } => if boton == "reintentar" { s.reintentar(id, t) }
+        .Elegir { pregunta } => {
+            let n = std.num.parse_u64(boton) catch { _ => return }
+            if n >= pregunta.respuestas.len() { return }
+            let c = std.sys.command(std.path.join(std.path.parent(s.motor) ?? ".", "oido"))
+            for x in pregunta.respuestas[n].orden { std.sys.arg(mut c, x) }
+            s.lanzar(c, .Suelto, 60 * MINUTO)
+        }
         .Suelto => {}
     }
 }
@@ -602,22 +609,15 @@ priv fn Servicio.contar_resultados(mut s: Servicio) needs { std.sys.Host, Linux 
         let m = nucleo.Reunion.leer(s.rutas, id) catch { _ => continue }
         match m.estado {
             "resumida" => {
-                let (titulo, nota) = leer_resumen(s.rutas, id)
-                s.avisar(aviso_lista(if titulo.is_empty() { m.nombre } else { titulo }, nota), .Lista { nota })
+                let f = nucleo.Terminada.leer(s.rutas, id)
+                s.avisar(aviso_lista(if f.titulo.is_empty() { m.nombre } else { f.titulo }, f.nota), .Lista { nota: f.nota.clone() })
+                for p in f.preguntas { s.avisar(aviso_elegir(p), .Elegir { pregunta: p.clone() }) }
             }
             "fallida" => s.avisar(aviso_falla(m.paso, m.error), .Falla { id: id.clone() })
             _ => siguen.push(id.clone())
         }
     }
     s.en_cola = move siguen
-}
-
-/// El título y la ruta de la nota que dejó el motor en `resumen.json`, si los hay.
-priv fn leer_resumen(r: nucleo.Rutas, id: str) -> (str, str) needs { std.sys.Fs } {
-    let texto = nucleo.leer("${r.reunion(id)}/resumen.json") catch { _ => return ("", "") }
-    let datos = std.bytes.of_str(texto)
-    let c = std.json.Cursor.new(datos)
-    (c.str_or("titulo", "") ?? "", c.str_or("nota", "") ?? "")
 }
 
 priv fn Servicio.reintentar(mut s: Servicio, id: str, t: u64) needs { std.sys.Fs, std.sys.Stdio } {

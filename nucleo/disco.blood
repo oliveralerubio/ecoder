@@ -105,3 +105,13 @@ pub fn listar(r: Rutas) -> Vec<Reunion> needs { std.sys.Fs } fails { ErrorDisco 
     salida.sort_by { a, b => a.id.cmp(b.id) }
     salida
 }
+
+pub fn Terminada.guardar(t: Terminada, r: Rutas, id: str) needs { std.sys.Fs } fails { ErrorDisco } {
+    guardar("${r.reunion(id)}/resultado.json", std.json.encode(t))?
+}
+
+/// Vacía si la reunión aún no terminó.
+pub fn Terminada.leer(r: Rutas, id: str) -> Terminada needs { std.sys.Fs } {
+    let texto = leer("${r.reunion(id)}/resultado.json") catch { _ => return Terminada { preguntas: [] } }
+    try { std.json.decode<Terminada>(texto)? } catch { _ => Terminada { preguntas: [] } }
+}

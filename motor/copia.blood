@@ -1,0 +1,69 @@
+namespace motor
+
+/// La transcripción en el formato que dejaba Meetily, para lo que ya lee esas carpetas.
+@derive(std.Json)
+priv struct Segmento {
+    id: str
+    sequence_id: u64
+    text: str
+    audio_start_time: f64
+    audio_end_time: f64
+    duration: f64
+    confidence: f64 = 1.0
+    display_time: str
+}
+
+@derive(std.Json)
+priv struct Segmentos {
+    version: str = "1.0"
+    engine: str
+    language: str
+    total_segments: u64
+    segments: Vec<Segmento>
+}
+
+@derive(std.Json)
+priv struct Ficha {
+    version: str = "1.0"
+    meeting_name: str
+    created_at: str
+    completed_at: str
+    duration_seconds: f64
+    transcript_file: str = "transcripts.json"
+    status: str = "completed"
+}
+
+priv fn utc(ms: u64, formato: str) -> str { std.time.format_civil(std.time.utc(std.time.Timestamp { ns: ms.to_i64() * 1_000_000 }), formato) }
+
+priv fn fecha(ms: u64) -> str {
+    let milis = "${1000 + ms % 1000}"
+    "${utc(ms, "%Y-%m-%dT%H:%M:%S")}.${milis[1..4]}000+00:00"
+}
+
+priv fn segundos(ms: u64) -> f64 { ms.to_f64() / 1000.0 }
+
+priv fn copiar(m: nucleo.Reunion, t: nucleo.Transcripcion, carpeta: str) needs { std.sys.Fs } fails { nucleo.ErrorDisco } {
+    let segmentos: Vec<Segmento> = []
+    for i in 0..t.tramos.len() {
+        let x = t.tramos[i]
+        let quien = ""
+        for p in t.personas { if p.id == x.persona { quien = p.nombre.clone() } }
+        segmentos.push(Segmento {
+            id: "seg_$i", sequence_id: i, text: if quien.is_empty() { x.texto.clone() } else { "$quien: ${x.texto}" }
+            audio_start_time: segundos(x.inicio_ms), audio_end_time: segundos(x.fin_ms), duration: segundos(x.fin_ms.saturating_sub(x.inicio_ms))
+            display_time: utc(m.inicio_ms + x.inicio_ms, "%H:%M:%S")
+        })
+    }
+    let dir = "$carpeta/${m.id}"
+    nucleo.carpeta_privada(dir)?
+    nucleo.guardar("$dir/transcripts.json", std.json.encode(Segmentos { engine: t.modelo.clone(), language: t.idioma.clone(), total_segments: segmentos.len(), segments: segmentos }))?
+    // La ficha va al final: dice que lo demás está completo.
+    nucleo.guardar("$dir/metadata.json", std.json.encode(Ficha {
+        meeting_name: if m.nombre.is_empty() { m.id.clone() } else { m.nombre.clone() }
+        created_at: fecha(m.inicio_ms), completed_at: fecha(m.inicio_ms + m.duracion_ms), duration_seconds: segundos(m.duracion_ms)
+    }))?
+}
+
+test "las fechas llevan los seis decimales que se esperan" {
+    assert fecha(1_798_163_878_053) == "2026-12-25T01:57:58.053000+00:00"
+}

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Compila los tres programas en destino/. `./construir prueba [paquetes]` corre las pruebas.
+set -euo pipefail
+cd "$(dirname "$0")"
+export PATH="$HOME/.blood/bin:$PATH"
+./dependencias.sh
+if [ "${1:-}" = prueba ]; then
+  shift; export LD_RUN_PATH="$PWD/vendor/lib"
+  [ $# -gt 0 ] || set -- nucleo audio grabadora asr personas nube resumen motor oido
+  exec blood test "$@"
+fi
+mkdir -p destino/lib
+LD_RUN_PATH='$ORIGIN/lib' blood build motor.main -o destino/oido-motor
+blood build oido.main -o destino/oido
+panel/construir build panel.main -o destino/oido-panel
+cp -u vendor/lib/*.so destino/lib/
+cp -u vendor/catalog.db vendor/huella.onnx destino/

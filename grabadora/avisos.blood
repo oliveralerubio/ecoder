@@ -9,6 +9,8 @@ priv enum Asunto {
     Pregunta { clave: str }
     Lista { nota: str }
     Falla { id: str }
+    /// Cada botón es el número de su respuesta.
+    Elegir { pregunta: nucleo.Pregunta }
     /// No se espera nada de él.
     Suelto
 }
@@ -69,6 +71,12 @@ priv fn aviso_pregunta(nombre: str) -> Aviso {
 
 priv fn aviso_lista(titulo: str, nota: str) -> Aviso {
     Aviso { titulo: con_nombre("Reunión lista", titulo), botones: if nota.is_empty() { [] } else { [("abrir", "Abrir nota")] }, dura_ms: 30 * SEGUNDO, vida_ms: MINUTO }
+}
+
+priv fn aviso_elegir(p: nucleo.Pregunta) -> Aviso {
+    let botones: Vec<(str, str)> = []
+    for i in 0..p.respuestas.len() { botones.push(("$i", p.respuestas[i].texto.clone())) }
+    Aviso { titulo: p.titulo.clone(), cuerpo: p.cuerpo.clone(), botones, vida_ms: 30 * MINUTO }
 }
 
 priv fn aviso_falla(paso: str, causa: str) -> Aviso {

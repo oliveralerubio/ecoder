@@ -1,0 +1,252 @@
+namespace motor
+
+/// Un error que se le dice tal cual a quien escribió la orden.
+@derive(Show)
+priv struct Aviso { causa: str }
+
+priv fn no(causa: str) -> Aviso { Aviso { causa: causa.clone() } }
+
+priv fn decir(s: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out_or_broken_pipe("$s\n") catch { _ => false } }
+
+@derive(std.Json)
+priv struct Modelo {
+    variante: str
+    nombre: str
+    tamano: u64
+    instalado: bool
+    en_uso: bool
+    idiomas: Vec<str>
+    licencia: str
+    palabras: bool
+    vocabulario: bool
+}
+
+priv fn config(r: nucleo.Rutas) -> nucleo.Config needs { std.sys.Fs } fails { Aviso } {
+    nucleo.Config.cargar(r) catch { nucleo.ErrorConfig { causa } => fail no("config.toml: $causa") }
+}
+
+/// Cambia una clave de `config.toml` sin tocar lo demás ni los comentarios.
+priv fn fijar(r: nucleo.Rutas, clave: str, valor: str) needs { std.sys.Fs } fails { Aviso } {
+    let ruta = "${r.config}/config.toml"
+    let antes = if std.sys.Fs.exists(ruta) ?? false { nucleo.leer(ruta) catch { nucleo.ErrorDisco { causa } => fail no(causa) } } else { "" }
+    let nuevo = toml.set_string_with(antes, clave, valor, .V1_1) catch { _ => fail no("no se pudo cambiar $clave en config.toml") }
+    let _ = nucleo.Config.interpretar(nuevo) catch { nucleo.ErrorConfig { causa } => fail no("config.toml: $causa") }
+    try {
+        nucleo.carpeta_privada(r.config)?
+        nucleo.guardar(ruta, nuevo)?
+    } catch { nucleo.ErrorDisco { causa } => fail no(causa) }
+}
+
+priv fn modelos(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host } fails { Aviso, nucleo.ErrorMotor } {
+    let c = config(r)?
+    let catalogo = asr.Catalogo.leer(asr.Recursos.del_entorno().catalogo)?
+    let orden = args.get_cloned(0) ?? "listar"
+    if orden == "listar" {
+        let salida: Vec<Modelo> = []
+        for f in catalogo.para_transcribir() {
+            let e = catalogo.elegir(f.nombre) catch { _ => continue }
+            salida.push(Modelo {
+                variante: f.nombre.clone(), nombre: f.titulo.clone(), tamano: e.archivo.bytes, instalado: e.instalado(r)
+                en_uso: c.motor == "local" && c.modelo.split("/")[0] == f.nombre
+                idiomas: f.idiomas.clone(), licencia: f.licencia.clone(), palabras: f.tiempos == .Palabra, vocabulario: f.vocabulario
+            })
+        }
+        if args.contains("--json") { decir(std.json.encode(salida)); return }
+        for m in salida {
+            let marca = if m.en_uso { "●" } else if m.instalado { "✓" } else { " " }
+            decir("$marca ${m.variante}  ${m.tamano / 1_000_000} MB  ${m.idiomas.len()} idiomas  ${m.licencia}${if m.vocabulario { "  vocabulario" } else { "" }}")
+        }
+        return
+    }
+    let .Some(nombre) = args.get_cloned(1) else { fail no("Falta el modelo: oido modelos $orden MODELO") }
+    let e = catalogo.elegir(nombre)?
+    match orden {
+        "descargar" => {
+            let ultimo: u64 = 0
+            asr.descargar(e, r) { hecho, total =>
+                if hecho == total || hecho >= ultimo + 5_000_000 {
+                    ultimo = hecho
+                    decir("{\"hechos\":$hecho,\"total\":$total}")
+                }
+            }?
+        }
+        "usar" => {
+            if !e.ficha.transcribe { fail no("$nombre no transcribe.") }
+            if !e.instalado(r) { fail no("Descárgalo antes: oido modelos descargar $nombre") }
+            fijar(r, "transcripcion.modelo", nombre)?
+            if c.motor != "local" { fijar(r, "transcripcion.motor", "local")? }
+            if !c.vocabulario.is_empty() && !e.ficha.vocabulario { std.sys.Stdio.eprintln("Este modelo no admite vocabulario: se usará solo al resumir.") }
+        }
+        "borrar" => asr.borrar(e, r, c.modelo)?
+        _ => fail no("No conozco «modelos $orden».")
+    }
+}
+
+priv fn voces(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host } fails { Aviso, nucleo.ErrorMotor, personas.ErrorVoces } {
+    let orden = args.get_cloned(0) ?? "listar"
+    if orden == "listar" {
+        for v in personas.cargar(r)?.voces { decir("${v.id}  ${if v.nombre.is_empty() { "(sin nombre)" } else { v.nombre }}") }
+        return
+    }
+    let .Some(id) = args.get_cloned(1) else { fail no("Falta la voz: oido voces $orden VOZ") }
+    // El nombre de antes, por reunión: las notas se corrigen a partir de él.
+    let antes: Vec<(str, str)> = []
+    let otra = args.get_cloned(2) ?? ""
+    for m in nucleo.listar(r) catch { nucleo.ErrorDisco { causa } => fail no(causa) } {
+        if (try nucleo.Transcripcion.leer(r, m.id)) is .Ok(t) {
+            for p in t.personas { if !p.voz.is_empty() && (p.voz == id || (orden == "unir" && p.voz == otra)) { antes.push((m.id.clone(), p.nombre.clone())) } }
+        }
+    }
+    match orden {
+        "nombrar" if args.len() == 3 => {
+            let _ = personas.nombrar(r, id, args[2])?
+        }
+        "unir" if args.len() == 3 => {
+            let _ = personas.unir(r, id, otra)?
+        }
+        "borrar" if args.len() == 2 => {
+            let _ = personas.borrar(r, id)?
+            return
+        }
+        _ => fail no("Uso: oido voces nombrar VOZ NOMBRE | unir VOZ OTRA | borrar VOZ")
+    }
+    let nuevo = ""
+    for v in personas.cargar(r)?.voces { if v.id == id { nuevo = v.nombre.clone() } }
+    if nuevo.is_empty() { return }
+    for (reunion, viejo) in antes {
+        if viejo != nuevo && !viejo.is_empty() { let _ = resumen.renombrar_voz(reunion, viejo, nuevo, r)? }
+        // Esa pregunta ya está contestada.
+        let f = nucleo.Terminada.leer(r, reunion)
+        let n = f.preguntas.len()
+        f.preguntas.retain { q => !q.respuestas.any({ x => x.orden.contains(id) }) }
+        if f.preguntas.len() != n { f.guardar(r, reunion) catch { nucleo.ErrorDisco { causa } => fail no(causa) } }
+    }
+}
+
+priv fn linea(ok: bool, que: str) needs { std.sys.Stdio } { decir("${if ok { "✓" } else { "✗" }} $que") }
+
+/// Deja una reunión lista para repetir desde `estado`.
+priv fn repetir(id: str, estado: nucleo.Estado, modelo: str, r: nucleo.Rutas) needs { std.sys.Fs } fails { Aviso, nucleo.ErrorDisco } {
+    let m = nucleo.Reunion.leer(r, id)?
+    if m.estado == "grabando" { fail no("Esa reunión aún se está grabando.") }
+    if estado == .Grabada && !(std.sys.Fs.exists(r.pista(id, "sistema")) ?? false) { fail no("Ya no está el audio de esa reunión.") }
+    if estado == .Transcrita && (try nucleo.Transcripcion.leer(r, id)).is_err() { fail no("Esa reunión no tiene transcripción.") }
+    let n = avanzada(m, estado)
+    n.modelo = modelo.clone()
+    n.guardar(r)?
+}
+
+priv fn importar(ruta: str, r: nucleo.Rutas) needs { std.sys.Host } fails { Aviso, nucleo.ErrorDisco } {
+    let s = std.sys.Fs.stat(ruta) catch { _ => fail no("No encuentro $ruta") }
+    let t = std.sys.Clock.wall()
+    let base = std.time.format_civil(std.time.local(t) ?? std.time.utc(t), "%Y-%m-%d_%H-%M-%S")
+    let id = base.clone()
+    let i: u64 = 2
+    while std.sys.Fs.exists(r.reunion(id)) ?? false { id = "$base-$i"; i += 1 }
+    nucleo.carpeta_privada(r.datos)?
+    nucleo.carpeta_privada(r.reuniones())?
+    nucleo.carpeta_privada(r.reunion(id))?
+    errdefer { std.sys.Fs.remove_tree(r.reunion(id)) ?? () }
+    let c = std.sys.command("ffmpeg")
+    // `file:` impide que un nombre raro se tome por una dirección de red.
+    for a in ["-nostdin", "-v", "error", "-i", "file:${std.path.resolve(ruta) ?? ruta}", "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", "-f", "flac", r.pista(id, "sistema")] { std.sys.arg(mut c, a) }
+    let _ = std.sys.Process.run(c) catch { _ => fail no("No se pudo leer el audio de $ruta") }
+    let muestras = (audio.leer(r.pista(id, "sistema")) catch { audio.ErrorAudio { causa } => fail no(causa) }).len()
+    if muestras < 16_000 { fail no("El audio dura menos de un segundo.") }
+    audio.escribir(r.pista(id, "mic"), []) catch { audio.ErrorAudio { causa } => fail no(causa) }
+    let nombre = std.path.normalize(ruta).split("/")
+    let duracion = muestras / 16
+    let fin = (s.modified.ns / 1_000_000).to_u64()
+    nucleo.Reunion {
+        id: id.clone(), estado: "grabada", tipo: "importada", nombre: nombre[nombre.len() - 1].clone()
+        inicio_ms: fin.saturating_sub(duracion), fin_ms: fin, duracion_ms: duracion
+    }.guardar(r)?
+    decir(id)
+}
+
+priv fn asignar(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host, resumen.Programas } fails { Aviso, nucleo.ErrorMotor, nucleo.ErrorDisco } {
+    if args.len() != 3 { fail no("Uso: oido asignar ID PARTE TRABAJO") }
+    let m = nucleo.Reunion.leer(r, args[0])?
+    let parte = std.num.parse_u64(args[1]) catch { _ => fail no("PARTE es 0 o 1") }
+    let res = resumen.asignar(m, parte, args[2], nucleo.Transcripcion.leer(r, m.id)?, r, config(r)?)?
+    for a in res.avisos { std.sys.Stdio.eprintln(a) }
+    let f = nucleo.Terminada.leer(r, m.id)
+    f.preguntas.retain { q => !q.respuestas.any({ x => x.orden.len() == 4 && x.orden[0] == "asignar" && x.orden[2] == args[1] }) }
+    if parte == 0 && !res.notas.is_empty() { f.nota = res.notas[0].ruta.clone() }
+    f.guardar(r, m.id)?
+}
+
+priv fn diagnostico(r: nucleo.Rutas) -> u8 needs { std.sys.Host, asr.Nativo } {
+    let bien = true
+    let c = match try config(r) {
+        .Ok(c) => { linea(true, "configuración"); c.clone() }
+        .Err(e) => { linea(false, e.causa); bien = false; nucleo.Config.por_defecto() }
+    }
+    for programa in ["curl", "ffmpeg", "notify-send"] {
+        let x = std.sys.command(programa)
+        std.sys.arg(mut x, if programa == "ffmpeg" { "-version" } else { "--version" })
+        let salida: Option<std.sys.Output> = try std.sys.Process.run(x)
+        let hay = salida.is_some()
+        linea(hay, programa)
+        if !hay { bien = false }
+    }
+    let rec = asr.Recursos.del_entorno()
+    match try asr.Catalogo.leer(rec.catalogo) {
+        .Ok(k) => for n in [asr.MODELO_SEPARAR, c.modelo.clone()] {
+            match try k.elegir(n) {
+                .Ok(e) => {
+                    let esta = e.instalado(r)
+                    linea(esta, if esta { "modelo $n" } else { "modelo $n: falta, se descargará al usarlo" })
+                }
+                .Err(_) => { linea(false, "modelo $n: no existe"); bien = false }
+            }
+        }
+        .Err(_) => { linea(false, "catálogo de modelos"); bien = false }
+    }
+    match try asr.Huellas.abrir(rec.huella) {
+        .Ok(h) => { h.cerrar(); linea(true, "reconocer voces") }
+        .Err(_) => { linea(false, "reconocer voces"); bien = false }
+    }
+    for p in c.proveedores {
+        let ok = (try nube.Acceso.abrir(p)).is_ok()
+        linea(ok, "clave de ${p.nombre}")
+        if !ok { bien = false }
+    }
+    for g in nube.consumo(nube.ruta_consumo(r)) { decir("  ${g.mes}: ${g.ms / 60_000} min enviados a ${g.proveedor}") }
+    if bien { 0 } else { 1 }
+}
+
+priv fn correr(args: Vec<str>) -> u8 needs { std.sys.Host, asr.Nativo, nube.Http, resumen.Programas } fails { Aviso, nucleo.ErrorMotor, nucleo.ErrorDisco, personas.ErrorVoces } {
+    let r = nucleo.Rutas.del_entorno()
+    let resto = args.slice(std.num.min<u64>(1, args.len()), args.len())
+    match args.get_cloned(0) ?? "" {
+        "cola" => return cola(r)?
+        "modelos" => modelos(resto, r)?
+        "voces" => voces(resto, r)?
+        "importar" if resto.len() == 1 => importar(resto[0], r)?
+        "procesar" if resto.len() == 1 => repetir(resto[0], .Grabada, "", r)?
+        "procesar" if resto.len() == 3 && resto[1] == "--modelo" => {
+            let _ = asr.Catalogo.leer(asr.Recursos.del_entorno().catalogo)?.elegir(resto[2])?
+            repetir(resto[0], .Grabada, resto[2], r)?
+        }
+        "resumir" if resto.len() == 1 => repetir(resto[0], .Transcrita, "", r)?
+        "asignar" => asignar(resto, r)?
+        "diagnostico" => return diagnostico(r)
+        _ => fail no("Orden incompleta. Mira oido ayuda.")
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, asr.Nativo, nube.Http.Curl, resumen.Programas.Sistema } {
+        let codigo = try { correr(std.os.args())? } catch {
+            Aviso { causa } | nucleo.ErrorDisco { causa } | personas.ErrorVoces { causa } | nucleo.ErrorMotor.Permanente { causa } | nucleo.ErrorMotor.Temporal { causa, .. } => {
+                std.sys.Stdio.eprintln(causa)
+                1u8
+            }
+        }
+        // El controlador de NVIDIA a veces cae al descargarse; con todo ya en disco, se sale sin esa limpieza.
+        asr.salir(codigo)
+        codigo
+    }
+}

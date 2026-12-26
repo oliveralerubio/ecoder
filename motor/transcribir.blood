@@ -1,0 +1,139 @@
+namespace motor
+
+/// Los números de hablante de la pista del micrófono empiezan aquí, para no chocar con los de la otra.
+priv const DEL_MIC: u32 = 100
+priv const YO: str = "yo"
+/// Qué modelo hizo las huellas: se guarda con ellas, y las de otro no se comparan.
+priv const HUELLA: str = "wespeaker-resnet34-lm"
+
+priv fn mal(causa: str) -> nucleo.ErrorMotor { .Permanente { causa: causa.clone() } }
+
+priv fn leer_pista(r: nucleo.Rutas, id: str, pista: str) -> Vec<f32> needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    let ruta = r.pista(id, pista)
+    if !(std.sys.Fs.exists(ruta) ?? false) { fail mal("ya no está el audio de esta reunión") }
+    audio.leer(ruta) catch { audio.ErrorAudio { causa } => fail mal(causa) }
+}
+
+/// El modelo elegido, instalado. Si falta, lo descarga.
+priv fn instalado(c: asr.Catalogo, r: nucleo.Rutas, modelo: str) -> asr.Eleccion needs { std.sys.Host } fails { nucleo.ErrorMotor } {
+    let e = c.elegir(modelo)?
+    if !e.instalado(r) {
+        std.sys.Stdio.eprintln("oido: descargo ${e.ficha.titulo}")
+        asr.descargar(e, r, { _hecho, _total => {} })?
+    }
+    e
+}
+
+/// De la grabación a `transcripcion.json`.
+priv fn transcribir(m: nucleo.Reunion, r: nucleo.Rutas, c: nucleo.Config) needs { std.sys.Host, asr.Nativo, nube.Http } fails { nucleo.ErrorMotor } {
+    let rec = asr.Recursos.del_entorno()
+    let catalogo = asr.Catalogo.leer(rec.catalogo)?
+    let mic = leer_pista(r, m.id, "mic")?
+    let sistema = leer_pista(r, m.id, "sistema")?
+    // Tras dos intentos sin sitio en la GPU se usa la CPU: tarda más, pero termina.
+    let cpu = m.intentos >= 2
+    let separador = asr.Ajustes { dir_lib: rec.lib.clone(), ruta: instalado(catalogo, r, asr.MODELO_SEPARAR)?.ruta(r), cpu }
+
+    // En una llamada, el micrófono es de quien graba. Grabando a mano puede haber varias personas delante.
+    let mic_es_mio = m.tipo == "llamada"
+    let p_sis = Pista { palabras: [], turnos: if asr.trozos_de_voz(sistema).is_empty() { [] } else { asr.separar(separador, sistema)? } }
+    let p_mic = Pista { palabras: [], turnos: [] }
+    if !mic_es_mio && !asr.trozos_de_voz(mic).is_empty() {
+        for t in asr.separar(separador, mic)? { p_mic.turnos.push(nucleo.Turno { hablante: t.hablante + DEL_MIC, ..t }) }
+    }
+
+    let local = c.motor == "local" || !m.modelo.is_empty()
+    let modelo = if m.modelo.is_empty() { c.modelo.clone() } else { m.modelo.clone() }
+    let o = nucleo.Opciones { modelo: modelo.clone(), idioma: c.idioma.clone(), vocabulario: c.vocabulario.clone() }
+    let trozos = "${r.reunion(m.id)}/trozos"
+    // Una pista muda no se envía a ningún sitio.
+    let pistas: Vec<Vec<f32>> = [if asr.trozos_de_voz(mic).is_empty() { [] } else { mic.clone() }, if asr.trozos_de_voz(sistema).is_empty() { [] } else { sistema.clone() }]
+    let dichas: Vec<Vec<nucleo.Palabra>> = if local {
+        let e = instalado(catalogo, r, modelo)?
+        modelo = "${e.ficha.nombre}/${e.archivo.cuantizacion}"
+        if pistas[0].is_empty() && pistas[1].is_empty() { [[], []] } else { asr.transcribir_pistas(asr.Ajustes { dir_lib: rec.lib.clone(), ruta: e.ruta(r), cpu }, pistas, o)? }
+    } else {
+        let .Some(p) = c.proveedor(c.motor) else { fail mal("no hay [proveedor.${c.motor}]") }
+        let acceso = nube.Acceso.abrir(p)?
+        provide { nube.TranscriptorApi(nube.Envio { acceso, carpeta: trozos.clone(), consumo: nube.ruta_consumo(r) }) } {
+            [if pistas[0].is_empty() { [] } else { nucleo.Transcriptor.transcribir(pistas[0], o)? }, if pistas[1].is_empty() { [] } else { nucleo.Transcriptor.transcribir(pistas[1], o)? }]
+        }
+    }
+    p_sis.palabras = dichas[1].clone()
+    p_mic.palabras = personas.quitar_eco(dichas[0], p_sis.palabras)
+
+    let t = reunir(m, r, c, rec, p_mic, p_sis, mic, sistema, mic_es_mio)?
+    t.motor = if local { "local" } else { c.motor.clone() }
+    t.modelo = modelo
+    t.idioma = c.idioma.clone()
+    t.guardar(r, m.id) catch { nucleo.ErrorDisco { causa } => fail mal(causa) }
+    nube.limpiar_trozos(trozos)
+}
+
+/// Pone nombre a las voces y arma los tramos.
+priv fn reunir(m: nucleo.Reunion, r: nucleo.Rutas, c: nucleo.Config, rec: asr.Recursos, p_mic: Pista, p_sis: Pista, mic: Vec<f32>, sistema: Vec<f32>, mic_es_mio: bool) -> nucleo.Transcripcion
+    needs { std.sys.Host, asr.Sherpa, asr.Memoria } fails { nucleo.ErrorMotor } {
+    let modelo = HUELLA
+    // Lo mío va con los turnos de los demás para no aprender mi voz de un momento en que hablan encima.
+    let juntos: Vec<nucleo.Turno> = if mic_es_mio { turnos_de(p_mic.palabras, DEL_MIC) } else { [] }
+    for t in p_sis.turnos { juntos.push(t) }
+    let limpios_sis = personas.limpios(p_sis.turnos)
+    let limpios_mic = personas.limpios(if mic_es_mio { juntos } else { p_mic.turnos })
+
+    let h = asr.Huellas.abrir(rec.huella)?
+    defer h.cerrar()
+    let oidas: Vec<personas.Oida> = []
+    let vistos: Vec<u32> = []
+    let mia: Vec<f32> = []
+    for t in limpios_sis {
+        if vistos.contains(t.hablante) { continue }
+        vistos.push(t.hablante)
+        oidas.push(personas.Oida { hablante: t.hablante, huella: h.huella(cortar(sistema, limpios_sis, t.hablante))? })
+    }
+    if mic_es_mio {
+        let trozo = cortar(mic, limpios_mic, DEL_MIC)
+        if !trozo.is_empty() { mia = h.huella(trozo)? }
+    } else {
+        for t in limpios_mic {
+            if vistos.contains(t.hablante) { continue }
+            vistos.push(t.hablante)
+            oidas.push(personas.Oida { hablante: t.hablante, huella: h.huella(cortar(mic, limpios_mic, t.hablante))? })
+        }
+    }
+
+    let quienes = personas.modificar(r) { mut v =>
+        if !mia.is_empty() { let _ = personas.aprender(mut v, c.yo, mia, modelo) }
+        let salida: Vec<Quien> = []
+        let u: personas.Umbrales = .{}
+        let res = personas.reconocer(oidas, modelo, v, u)
+        for i in 0..res.len() {
+            let voz = personas.anotar(mut v, oidas[i], res[i], modelo, u)
+            let origen = if oidas[i].hablante >= DEL_MIC { "mic" } else { "sistema" }
+            let soy_yo = res[i].certeza == .Segura && res[i].nombre == c.yo
+            salida.push(Quien { hablante: oidas[i].hablante, persona: nucleo.Persona {
+                id: if soy_yo { YO } else { "p${oidas[i].hablante}" }
+                nombre: res[i].nombre.clone(), voz, origen, dudosa: res[i].certeza == .Dudosa
+            } })
+        }
+        salida
+    } catch { personas.ErrorVoces { causa } => fail mal(causa) }
+    // Quien habló demasiado poco para tener huella también sale, sin perfil.
+    for t in p_sis.turnos { anadir_sin_voz(mut quienes, t.hablante, "sistema") }
+    for t in p_mic.turnos { anadir_sin_voz(mut quienes, t.hablante, "mic") }
+
+    let todas: Vec<nucleo.Persona> = [nucleo.Persona { id: YO, nombre: c.yo.clone(), origen: "mic" }]
+    for q in quienes { if q.persona.id != YO { todas.push(q.persona.clone()) } }
+    todas.push(nucleo.Persona { id: "p0", nombre: "", origen: "sistema" })
+    let del_mic = ids(p_mic, quienes, if mic_es_mio || p_mic.turnos.is_empty() { YO } else { "" })
+    let del_sis = ids(p_sis, quienes, if p_sis.turnos.is_empty() { "p0" } else { "" })
+    let tramos = personas.tramos([
+        personas.Reparto { palabras: p_mic.palabras.clone(), personas: del_mic }
+        personas.Reparto { palabras: p_sis.palabras.clone(), personas: del_sis }
+    ])
+    nucleo.Transcripcion { motor: "", modelo: "", personas: ordenar_personas(tramos, todas), tramos }
+}
+
+priv fn anadir_sin_voz(mut quienes: Vec<Quien>, hablante: u32, origen: str) {
+    if quienes.any({ q => q.hablante == hablante }) { return }
+    quienes.push(Quien { hablante, persona: nucleo.Persona { id: "p$hablante", nombre: "", origen: origen.clone() } })
+}

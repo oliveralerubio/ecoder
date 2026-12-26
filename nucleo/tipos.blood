@@ -71,6 +71,8 @@ pub struct Reunion {
     pub nombre: str = ""
     /// `llamada`, `manual` o `importada`.
     pub tipo: str = "manual"
+    /// Modelo pedido solo para esta reunión, o vacío.
+    pub modelo: str = ""
     /// Milisegundos desde 1970, UTC.
     pub inicio_ms: u64
     pub fin_ms: u64 = 0
@@ -81,6 +83,30 @@ pub struct Reunion {
     pub intentos: u64 = 0
     /// No reintentar antes de esta hora (ms desde 1970).
     pub reintentar_ms: u64 = 0
+}
+
+/// `resultado.json`: lo que el servicio y el panel enseñan de una reunión terminada.
+@derive(std.Json, Eq)
+pub struct Terminada {
+    pub titulo: str = ""
+    /// Ruta absoluta de la nota, o vacía.
+    pub nota: str = ""
+    pub preguntas: Vec<Pregunta>
+}
+
+/// Algo que decide quien usa el equipo, con un botón por respuesta.
+@derive(std.Json, Eq)
+pub struct Pregunta {
+    pub titulo: str
+    pub cuerpo: str
+    pub respuestas: Vec<Respuesta>
+}
+
+/// Al pulsar `texto` se ejecuta `oido` con esos argumentos.
+@derive(std.Json, Eq)
+pub struct Respuesta {
+    pub texto: str
+    pub orden: Vec<str>
 }
 
 /// Un fallo del motor de voz, de una API o de un modelo.

@@ -1,0 +1,142 @@
+namespace motor
+
+priv const MINUTO: u64 = 60_000
+/// Tras 1, 5 y 30 minutos, cada hora durante un día.
+priv const INTENTOS_MAX: u64 = 27
+
+priv fn ahora() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+priv fn espera(intentos: u64) -> u64 {
+    match intentos { 0 | 1 => MINUTO, 2 => 5 * MINUTO, 3 => 30 * MINUTO, _ => 60 * MINUTO }
+}
+
+/// Lo que sigue tras un fallo: otro intento más tarde o, si no tiene arreglo, `fallida`.
+priv fn tras_fallo(m: nucleo.Reunion, paso: str, e: nucleo.ErrorMotor, t: u64) -> nucleo.Reunion {
+    let n = m.clone()
+    n.paso = paso.clone()
+    n.intentos = m.intentos + 1
+    match e {
+        .Temporal { causa, esperar_ms } => {
+            n.error = causa.clone()
+            if n.intentos > INTENTOS_MAX { n.estado = "fallida" } else { n.reintentar_ms = t + std.num.max(esperar_ms, espera(n.intentos)) }
+        }
+        .Permanente { causa } => {
+            n.error = causa.clone()
+            n.estado = "fallida"
+        }
+    }
+    n
+}
+
+priv fn avanzada(m: nucleo.Reunion, estado: nucleo.Estado) -> nucleo.Reunion {
+    let n = m.clone()
+    n.estado = estado.nombre()
+    n.paso = ""
+    n.error = ""
+    n.intentos = 0
+    n.reintentar_ms = 0
+    n
+}
+
+test "un fallo pasajero espera cada vez más y uno sin arreglo no se repite" {
+    let m = nucleo.Reunion { id: "a", estado: "grabada", inicio_ms: 0 }
+    let a = tras_fallo(m, "transcribir", .Temporal { causa: "red", esperar_ms: 0 }, 1000)
+    assert a.estado == "grabada" && a.reintentar_ms == 1000 + MINUTO && a.intentos == 1
+    let b = tras_fallo(a, "transcribir", .Temporal { causa: "cuota", esperar_ms: 900_000 }, 1000)
+    assert b.reintentar_ms == 901_000 && b.intentos == 2
+    let c = tras_fallo(b, "transcribir", .Permanente { causa: "clave" }, 1000)
+    assert c.estado == "fallida" && c.error == "clave" && c.paso == "transcribir"
+    b.intentos = INTENTOS_MAX
+    assert tras_fallo(b, "resumir", .Temporal { causa: "red", esperar_ms: 0 }, 0).estado == "fallida"
+    assert avanzada(c, .Transcrita).error.is_empty()
+}
+
+/// Procesa todo lo pendiente cuyo momento ha llegado. El candado evita dos motores a la vez.
+priv fn cola(r: nucleo.Rutas) -> u8 needs { std.sys.Host, asr.Nativo, nube.Http, resumen.Programas } fails { nucleo.ErrorDisco } {
+    let candado = std.sys.Fs.try_lock_path("${r.datos}/motor.lock") catch { std.sys.IoError { path, kind } => fail nucleo.ErrorDisco { causa: "$path: ${std.sys.IoKind.message(kind)}" } }
+    let .Some(candado) = candado else { return 0 }
+    defer std.sys.Fs.Lock.release(move candado)
+    loop {
+        let siguiente: Option<nucleo.Reunion> = .None
+        let t = ahora()
+        for m in nucleo.listar(r)? {
+            if (m.estado == "grabada" || m.estado == "transcrita") && m.reintentar_ms <= t && siguiente.is_none() { siguiente = .Some(m.clone()) }
+        }
+        let .Some(m) = siguiente else { break }
+        // Se vuelve a leer en cada vuelta: la configuración puede haber cambiado mientras tanto.
+        let paso = if m.estado == "grabada" { "transcribir" } else { "resumir" }
+        std.sys.Stdio.eprintln("oido: $paso ${m.id}")
+        let hecho = try { dar_paso(m, r)? }
+        let n = match hecho {
+            .Ok(_) => avanzada(m, if m.estado == "grabada" { .Transcrita } else { .Resumida })
+            .Err(e) => tras_fallo(m, paso, e, ahora())
+        }
+        if !n.error.is_empty() { std.sys.Stdio.eprintln("oido: $paso ${m.id}: ${n.error}") }
+        // La reunión se pudo borrar o mandar repetir mientras se procesaba: entonces manda lo que hay en disco.
+        if (try nucleo.Reunion.leer(r, m.id)) is .Ok(x) && x == m { n.guardar(r)? }
+    }
+    0
+}
+
+priv fn dar_paso(m: nucleo.Reunion, r: nucleo.Rutas) needs { std.sys.Host, asr.Nativo, nube.Http, resumen.Programas } fails { nucleo.ErrorMotor } {
+    let c = nucleo.Config.cargar(r) catch { nucleo.ErrorConfig { causa } => fail mal("config.toml: $causa") }
+    if m.estado == "grabada" { transcribir(m, r, c)? } else { resumir(m, r, c)? }
+}
+
+/// El último paso: copia, resumen y lo que hay que preguntar.
+priv fn resumir(m: nucleo.Reunion, r: nucleo.Rutas, c: nucleo.Config) needs { std.sys.Host, nube.Http, resumen.Programas } fails { nucleo.ErrorMotor } {
+    let t = leer_transcripcion(r, m.id)?
+    let fin = nucleo.Terminada { titulo: m.nombre.clone(), preguntas: [] }
+    if !c.copia.is_empty() && !t.tramos.is_empty() {
+        copiar(m, t, c.copia) catch { nucleo.ErrorDisco { causa } => fail mal(causa) }
+    }
+    if c.resumen != "ninguno" && !t.tramos.is_empty() {
+        let .Some(p) = c.proveedor(c.resumen) else { fail mal("no hay [proveedor.${c.resumen}]") }
+        let acceso = nube.Acceso.abrir(p)?
+        let res = provide { nube.RedactorApi(nube.Encargo { acceso, modelo: c.resumen_modelo.clone() }) } { resumen.resumir(m, t, r, c)? }
+        for a in res.avisos { std.sys.Stdio.eprintln("oido: resumen de ${m.id}: $a") }
+        if !res.notas.is_empty() {
+            fin.titulo = res.notas[0].titulo.clone()
+            fin.nota = res.notas[0].ruta.clone()
+        }
+        for n in res.notas { if n.trabajo.is_empty() { fin.preguntas.push(pregunta_trabajo(m, n, r)) } }
+    }
+    let invitados = resumen.invitados(m, r)
+    let voces = personas.cargar(r) catch { personas.ErrorVoces { causa } => fail mal(causa) }
+    for q in personas.preguntas(t, voces) { fin.preguntas.push(pregunta_voz(q, t, invitados)) }
+    fin.guardar(r, m.id) catch { nucleo.ErrorDisco { causa } => fail mal(causa) }
+}
+
+priv fn leer_transcripcion(r: nucleo.Rutas, id: str) -> nucleo.Transcripcion needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    nucleo.Transcripcion.leer(r, id) catch { nucleo.ErrorDisco { causa } => fail mal(causa) }
+}
+
+priv fn pregunta_trabajo(m: nucleo.Reunion, n: resumen.Nota, r: nucleo.Rutas) -> nucleo.Pregunta needs { std.sys.Fs } {
+    let p = nucleo.Pregunta { titulo: "¿De qué trabajo es?", cuerpo: "«${n.titulo}». ${n.motivo}", respuestas: [] }
+    if (try resumen.Trabajos.cargar(r)) is .Ok(t) {
+        for w in t.lista { p.respuestas.push(nucleo.Respuesta { texto: w.nombre.clone(), orden: ["asignar", m.id.clone(), "${n.parte}", w.id.clone()] }) }
+    }
+    p.respuestas.push(nucleo.Respuesta { texto: "Otro", orden: ["asignar", m.id.clone(), "${n.parte}", "otra"] })
+    p
+}
+
+priv fn pregunta_voz(q: personas.Pregunta, t: nucleo.Transcripcion, invitados: Vec<str>) -> nucleo.Pregunta {
+    let nombres: Vec<str> = []
+    if !q.sugerencia.is_empty() { nombres.push(q.sugerencia.clone()) }
+    for i in invitados {
+        // A quien ya se reconoció en esta reunión no hace falta sugerirlo.
+        if nombres.len() < 3 && !nombres.contains(i) && !t.personas.any({ p => p.nombre == i && !p.dudosa }) { nombres.push(i.clone()) }
+    }
+    let p = nucleo.Pregunta { titulo: "¿Quién es?", cuerpo: "«${q.frase}»", respuestas: [] }
+    for n in nombres { p.respuestas.push(nucleo.Respuesta { texto: n.clone(), orden: ["voces", "nombrar", q.voz.clone(), n.clone()] }) }
+    p.respuestas.push(nucleo.Respuesta { texto: "Otro", orden: ["panel"] })
+    p
+}
+
+test "se sugieren la sospecha y los invitados que faltan por reconocer" {
+    let t = nucleo.Transcripcion { motor: "", modelo: "", tramos: [], personas: [nucleo.Persona { id: "a", nombre: "Ana" }, nucleo.Persona { id: "b", nombre: "Eva", dudosa: true }] }
+    let q = personas.Pregunta { voz: "v1", sugerencia: "Eva", origen: "sistema", frase: "hola", inicio_ms: 0, fin_ms: 1 }
+    let p = pregunta_voz(q, t, ["Ana", "Eva", "Luis"])
+    assert [x.texto.clone() for x in p.respuestas] == ["Eva", "Luis", "Otro"]
+    assert p.respuestas[1].orden == ["voces", "nombrar", "v1", "Luis"]
+}

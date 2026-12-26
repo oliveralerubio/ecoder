@@ -177,7 +177,7 @@ test "el disco: orden, nota y huella" {
         let f = leer_fichas(r, AHORA)?
         assert f.len() == 10 && f[0].r.id == "raro" && f[1].r.id == "r9" && f[1].dia == "Hoy"
         assert leer_nota(r, "r8") == ""
-        nucleo.guardar("${r.reunion("r8")}/resumen.json", "{\"nota\":\"/a b.md\"}")?
+        nucleo.guardar("${r.reunion("r8")}/resultado.json", "{\"nota\":\"/a b.md\",\"preguntas\":[]}")?
         assert leer_nota(r, "r8") == "/a b.md"
     }
     assert enlace_obsidian("/a ñ&.md") == "obsidian://open?path=%2Fa%20%C3%B1%26.md"

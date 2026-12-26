@@ -104,15 +104,8 @@ pub fn huella(rutas: nucleo.Rutas) -> u64 needs { std.sys.Fs } {
     suma
 }
 
-@derive(std.Json)
-priv struct Resumen { nota: str = "" }
-
 /// La ruta de la nota de Obsidian, o vacío.
-pub fn leer_nota(rutas: nucleo.Rutas, id: str) -> str needs { std.sys.Fs } {
-    let texto = nucleo.leer("${rutas.reunion(id)}/resumen.json") catch { _ => return "" }
-    let c = std.json.Cursor.new(std.bytes.of_str(texto))
-    (c.opt_str("nota") catch { _ => return "" }) ?? ""
-}
+pub fn leer_nota(rutas: nucleo.Rutas, id: str) -> str needs { std.sys.Fs } { nucleo.Terminada.leer(rutas, id).nota }
 
 /// Minúsculas y sin acentos, para buscar.
 pub fn plegar(s: str) -> str {

@@ -1,0 +1,14 @@
+/// El programa `oido-motor`: transcribe, reconoce a las personas, resume y termina.
+Package {
+    name: "motor"
+    entry: "motor.main"
+    deps: [
+        Dep { name: "nucleo", caps: [.Fs, .Env] }
+        Dep { name: "audio", caps: [.Fs] }
+        Dep { name: "asr", allow_ffi: true, caps: [.Clock, .Fs, .Stdio, .Env, .Process] }
+        Dep { name: "personas", caps: [.Fs] }
+        Dep { name: "nube", caps: [.Fs, .Clock, .Env, .Process] }
+        Dep { name: "resumen", caps: [.Fs, .Clock, .Process] }
+        Dep { name: "toml", source: .Blood }
+    ]
+}

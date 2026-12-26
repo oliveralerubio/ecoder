@@ -251,3 +251,12 @@ pub fn separar(ajustes: Ajustes, muestras: [f32]) -> Vec<nucleo.Turno> needs { T
     salida.sort_by { a, b => a.inicio_ms.cmp(b.inicio_ms) }
     salida
 }
+
+/// Transcribe varias pistas cargando el modelo una sola vez. Lo suelta al volver, también si falla.
+pub fn transcribir_pistas(ajustes: Ajustes, pistas: Vec<Vec<f32>>, opciones: nucleo.Opciones) -> Vec<Vec<nucleo.Palabra>> needs { Transcribe, Memoria } fails { nucleo.ErrorMotor } {
+    let m = Motor.abrir(ajustes)?
+    defer m.cerrar()
+    let salida: Vec<Vec<nucleo.Palabra>> = []
+    for p in pistas { salida.push(m.transcribir(p, opciones)?) }
+    salida
+}

@@ -23,9 +23,11 @@ pub struct Config {
     pub idioma: str = "auto"
     pub vocabulario: Vec<str>
     pub yo: str = "Yo"
-    /// `recap` (el script actual), `ninguno` o el nombre de un proveedor.
+    /// `ninguno` o el nombre de un proveedor.
     pub resumen: str = "ninguno"
     pub resumen_modelo: str = ""
+    /// Carpeta donde dejar además cada transcripción en el formato de Meetily, o vacío.
+    pub copia: str = ""
     pub proveedores: Vec<Proveedor>
 }
 
@@ -86,6 +88,7 @@ pub fn Config.interpretar(fuente: str) -> Config fails { ErrorConfig } {
                 "[personas] yo" => c.yo = texto(donde, e.value)?
                 "[resumen] motor" => c.resumen = texto(donde, e.value)?
                 "[resumen] modelo" => c.resumen_modelo = texto(donde, e.value)?
+                "[resumen] copia" => c.copia = texto(donde, e.value)?
                 _ => {
                     if seccion.key != "proveedor" { fail mal("$donde no existe") }
                     c.proveedores.push(leer_proveedor(e.key, e.value)?)
@@ -125,10 +128,11 @@ priv fn comprobar(c: Config) fails { ErrorConfig } {
         let .Some(p) = c.proveedor(c.motor) else { fail mal("[transcripcion] motor: no hay [proveedor.${c.motor}]") }
         if p.tipo == "claude" { fail mal("[transcripcion] motor: claude no transcribe audio") }
     }
-    if c.resumen != "ninguno" && c.resumen != "recap" {
+    if c.resumen != "ninguno" {
         let .Some(p) = c.proveedor(c.resumen) else { fail mal("[resumen] motor: no hay [proveedor.${c.resumen}]") }
         if p.tipo == "cohere" { fail mal("[resumen] motor: usa un proveedor claude u openai") }
     }
+    if !c.copia.is_empty() && !c.copia.starts_with("/") { fail mal("[resumen] copia debe ser una ruta completa") }
 }
 
 /// Sin archivo, los valores por defecto.
