@@ -1,1 +1,7 @@
-Package { name: "grabadora" }
+/// El servicio que escucha: detecta llamadas, graba las dos pistas, avisa y lanza el motor.
+Package {
+    name: "grabadora"
+    entry: "grabadora.main"
+    deps: [Dep { name: "nucleo", caps: [.Fs, .Env] }, Dep { name: "audio", caps: [.Fs] }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

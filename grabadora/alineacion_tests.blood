@@ -1,0 +1,62 @@
+namespace grabadora
+
+/// Simula `minutos` de una pista cuyo reloj va `ppm` más rápido, con bloques de 200 ms que llegan con un
+/// retraso variable. Devuelve el mayor desvío, en muestras, respecto al reloj tras cada bloque.
+priv fn mayor_desvio(ppm: i64, minutos: u64, retraso_ms: u64) -> (u64, u64) {
+    let a = Alineacion {}
+    let x: u64 = 3
+    let mayor: u64 = 0
+    let correcciones: u64 = 0
+    for i in 1..=minutos * 300 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        // Cuándo termina de capturarse el bloque `i` según el reloj real.
+        let us = (i * 200_000).to_i64() * 1_000_000 / (1_000_000 + ppm)
+        let ahora = us.to_u64() / 1000 + retraso_ms + x % 40
+        let r = a.llegan(ahora, 3200)
+        if i > 1 && (r.silencio > 0 || r.descartar > 0) { correcciones += 1 }
+        let real = us.to_u64() * 16 / 1000 + retraso_ms * 16
+        let d = if real > a.escritas { real - a.escritas } else { a.escritas - real }
+        if i > 100 { mayor = std.num.max<u64>(mayor, d) }
+    }
+    (mayor, correcciones)
+}
+
+test "tras una hora con relojes distintos el desvío no pasa de 50 ms" {
+    for ppm in [0i64 - 200, 0 - 50, 0, 50, 200] {
+        let (d, n) = mayor_desvio(ppm, 60, 20)
+        assert d <= 50 * 16 + 400
+        // Corregir es raro: no puede cortar el audio a cada rato.
+        assert n < 40
+    }
+}
+
+test "un hueco se rellena entero y en su sitio" {
+    let a = Alineacion {}
+    assert a.llegan(250, 3200) == Ajuste { silencio: 800, descartar: 0 }
+    assert a.llegan(450, 3200) == Ajuste {}
+    // Dos segundos sin bloques por un cambio de dispositivo.
+    assert a.faltan(900) == 0
+    let relleno = a.faltan(1500)
+    assert relleno == 1050 * 16
+    a.reiniciar()
+    let r = a.llegan(2450, 3200)
+    assert r.silencio == 750 * 16 && a.escritas == 2450 * 16
+}
+
+test "un bloque atrasado que llega tras el relleno no adelanta la pista" {
+    let a = Alineacion {}
+    let _ = a.llegan(200, 3200)
+    assert a.faltan(1000) == 800 * 16
+    // Llega de golpe lo que el servidor tenía guardado.
+    let r = a.llegan(1010, 12_800)
+    assert r.silencio == 0 && r.descartar == 12_800 - 160 && a.escritas == 1010 * 16
+}
+
+test "al cerrar las dos pistas miden lo mismo" {
+    let a = Alineacion {}
+    let b = Alineacion {}
+    let _ = a.llegan(200, 3200)
+    let _ = a.completar(5000)
+    let _ = b.completar(5000)
+    assert a.escritas == b.escritas && a.completar(4000) == 0
+}

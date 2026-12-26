@@ -1,0 +1,267 @@
+namespace grabadora
+
+priv fn app(mic: str, salida: str) -> Instantanea {
+    let i = Instantanea { mic: "mic0", salida: "sal0", apps: [] }
+    if !mic.is_empty() || !salida.is_empty() {
+        i.apps.push(AppSonido {
+            clave: "chrom", nombre: "Chromium"
+            mics: if mic.is_empty() { [] } else { [mic.clone()] }
+            salidas: if salida.is_empty() { [] } else { [salida.clone()] }
+        })
+    }
+    i
+}
+
+priv fn nueva() -> Maquina { Maquina.nueva(true, Tiempos {}) }
+
+/// Una máquina que lleva grabando una llamada desde el segundo 12.
+priv fn en_llamada() -> Maquina {
+    let m = nueva()
+    let _ = m.sonido_cambio(0, app("m", "s"))
+    let _ = m.revisar(12_000)
+    m
+}
+
+test "graba sola a los 12 segundos con los dispositivos de la app" {
+    let m = nueva()
+    assert m.sonido_cambio(0, app("m", "s")).is_empty()
+    assert m.plazo() == .Some(12_000)
+    assert m.revisar(11_999).is_empty()
+    assert m.revisar(12_000) == [.Empezar { tipo: .Llamada, clave: "chrom", nombre: "Chromium" }, .Usar { mic: "m", salida: "s" }]
+}
+
+test "solo micrófono o solo salida no graba nunca" {
+    let m = nueva()
+    let _ = m.sonido_cambio(0, app("m", ""))
+    assert m.revisar(600_000).is_empty()
+    let n = nueva()
+    let _ = n.sonido_cambio(0, app("", "s"))
+    assert n.revisar(600_000).is_empty() && n.plazo() is .None
+}
+
+test "los 12 segundos tienen que ser seguidos" {
+    let m = nueva()
+    let _ = m.sonido_cambio(0, app("m", "s"))
+    let _ = m.sonido_cambio(8_000, app("m", ""))
+    let _ = m.sonido_cambio(9_000, app("m", "s"))
+    assert m.revisar(20_999).is_empty() && !m.revisar(21_000).is_empty()
+}
+
+test "la llamada termina a los 45 segundos sin micrófono y reabrirlo la continúa" {
+    let m = en_llamada()
+    assert m.sonido_cambio(100_000, app("", "s")).is_empty()
+    assert m.revisar(144_999).is_empty()
+    assert m.sonido_cambio(144_999, app("m", "s")).is_empty()
+    let _ = m.sonido_cambio(200_000, app("", ""))
+    assert m.plazo() == .Some(245_000)
+    assert m.revisar(245_000) == [.Terminar { hasta_ms: 245_000 }]
+    assert m.plazo() is .None
+}
+
+test "con micrófono y sin salida la llamada sigue" {
+    let m = en_llamada()
+    let _ = m.sonido_cambio(20_000, app("m", ""))
+    assert m.revisar(800_000).is_empty() && m.grabando()
+}
+
+test "si la app cambia de dispositivo se cambia solo ese" {
+    let m = en_llamada()
+    assert m.sonido_cambio(20_000, app("m", "s2")) == [.Usar { mic: "m", salida: "s2" }]
+    // Con los dos abiertos no salta entre ellos.
+    let i = app("m", "s")
+    i.apps[0].salidas = ["s", "s2"]
+    assert m.sonido_cambio(21_000, i).is_empty()
+}
+
+test "F10 procesa y no vuelve a grabar esa llamada, pero sí la siguiente" {
+    let m = en_llamada()
+    assert m.ordenar(60_000, .Alternar) == [.Terminar { hasta_ms: 60_000 }]
+    assert m.revisar(300_000).is_empty()
+    let _ = m.sonido_cambio(300_000, app("", ""))
+    let _ = m.revisar(345_000)
+    let _ = m.sonido_cambio(400_000, app("m", "s"))
+    assert !m.revisar(412_000).is_empty()
+}
+
+test "descartar borra y no vuelve a grabar esa llamada" {
+    let m = en_llamada()
+    assert m.ordenar(60_000, .Descartar) == [.Borrar]
+    assert m.sonido_cambio(61_000, app("m", "s")).is_empty() && m.revisar(300_000).is_empty()
+}
+
+test "F10 sin llamada graba los dispositivos predeterminados y termina con 5 minutos de silencio" {
+    let m = nueva()
+    let _ = m.sonido_cambio(0, app("", ""))
+    assert m.ordenar(1_000, .Alternar) == [.Empezar { tipo: .Manual, clave: "", nombre: "" }, .Usar { mic: "mic0", salida: "sal0" }]
+    m.se_oye(100_000)
+    assert m.revisar(399_999).is_empty()
+    assert m.revisar(400_000) == [.Terminar { hasta_ms: 102_000 }]
+}
+
+test "una llamada aguanta 15 minutos de silencio y luego no se vuelve a grabar" {
+    let m = en_llamada()
+    m.se_oye(100_000)
+    assert m.revisar(999_999).is_empty()
+    assert m.revisar(1_000_000) == [.Terminar { hasta_ms: 102_000 }]
+    assert m.revisar(1_100_000).is_empty()
+}
+
+test "F10 durante una llamada que aún no se graba sola la graba como llamada" {
+    let m = nueva()
+    let _ = m.sonido_cambio(0, app("m", "s"))
+    assert m.ordenar(3_000, .Alternar)[0] == .Empezar { tipo: .Llamada, clave: "chrom", nombre: "Chromium" }
+    assert m.revisar(12_000).is_empty()
+}
+
+test "una grabación manual sigue los dispositivos de la llamada que empieza y no termina con ella" {
+    let m = nueva()
+    let _ = m.sonido_cambio(0, app("", ""))
+    let _ = m.ordenar(0, .Alternar)
+    let _ = m.sonido_cambio(1_000, app("m", "s"))
+    assert m.revisar(13_000) == [.Nombrar { clave: "chrom", nombre: "Chromium" }, .Usar { mic: "m", salida: "s" }]
+    let _ = m.sonido_cambio(20_000, app("", ""))
+    assert m.revisar(65_000) == [.Usar { mic: "mic0", salida: "sal0" }] && m.grabando()
+}
+
+test "menos de 10 segundos se borra" {
+    let m = nueva()
+    let _ = m.ordenar(0, .Alternar)
+    assert m.ordenar(9_999, .Alternar) == [.Borrar]
+    let _ = m.ordenar(20_000, .Alternar)
+    assert m.ordenar(30_000, .Alternar) == [.Terminar { hasta_ms: 30_000 }]
+}
+
+test "sin disco no reintenta la misma llamada; tras suspender sí, si sigue viva" {
+    let m = en_llamada()
+    assert m.cortar(60_000, .SinDisco) == [.Terminar { hasta_ms: 60_000 }]
+    assert m.revisar(300_000).is_empty()
+    let n = en_llamada()
+    assert n.cortar(60_000, .Suspension) == [.Terminar { hasta_ms: 60_000 }]
+    assert n.revisar(71_999).is_empty() && !n.revisar(72_000).is_empty()
+}
+
+test "sin grabar solo, pregunta una vez y obedece la respuesta" {
+    let m = Maquina.nueva(false, Tiempos {})
+    let _ = m.sonido_cambio(0, app("m", "s"))
+    assert m.revisar(12_000) == [.Preguntar { clave: "chrom", nombre: "Chromium" }]
+    assert m.revisar(60_000).is_empty() && m.plazo() is .None
+    assert m.ordenar(61_000, .Grabar)[0] == .Empezar { tipo: .Llamada, clave: "chrom", nombre: "Chromium" }
+    assert m.ordenar(62_000, .Grabar).is_empty()
+}
+
+// La misma máquina con tiempos de juguete, recorrida entera. La hora se guarda como edad de cada
+// suceso, con tope, para que haya un número finito de estados.
+priv const HORA: u64 = 20
+priv const T: Tiempos = Tiempos { deteccion_ms: 2, sin_mic_ms: 3, silencio_manual_ms: 4, silencio_llamada_ms: 5, minimo_ms: 2, cola_ms: 1 }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Paso { Tic, Nada, Mic, Salida, Ambos, Ruido, F10, Descartar }
+
+@derive(Eq, Hash)
+priv struct Mundo {
+    m: Maquina
+    /// Lo que un observador sabe sin mirar dentro de la máquina.
+    mic: bool = false
+    salida: bool = false
+    ambos: u64 = 0
+    sin_mic: u64 = 9
+    /// El usuario terminó o descartó esta llamada, o calló demasiado.
+    cerrada: bool = false
+    llamada: bool = false
+    mal: str = ""
+}
+
+priv struct Modelo { automatica: bool }
+
+/// Cumple un instante más, hasta un tope que ya supera todos los plazos.
+priv fn baja(t: u64) -> u64 { std.num.max<u64>(HORA - 8, t - 1) }
+
+priv fn envejecer(mut m: Maquina) {
+    for l in mut m.llamadas {
+        if l.ambos_desde is .Some(d) { l.ambos_desde = .Some(baja(d)) }
+        if l.sin_mic_desde is .Some(d) { l.sin_mic_desde = .Some(baja(d)) }
+    }
+    if m.grabacion is .Some(g) {
+        let n = g.clone()
+        n.inicio = baja(g.inicio)
+        n.ultimo_sonido = baja(g.ultimo_sonido)
+        m.grabacion = .Some(n)
+    }
+}
+
+impl verify.Model<Mundo, Paso> for Modelo {
+    fn init(m: Self, mut out: Vec<Mundo>) { out.push(Mundo { m: Maquina.nueva(m.automatica, T) }) }
+    fn actions(_m: Self, _s: Mundo, mut out: Vec<Paso>) {
+        for p in [Paso.Tic, .Nada, .Mic, .Salida, .Ambos, .Ruido, .F10, .Descartar] { out.push(p) }
+    }
+    fn step(m: Self, s: Mundo, a: Paso) -> Option<Mundo> {
+        let n = s.clone()
+        let antes = s.m.grabando()
+        let hechos: Vec<Accion> = match a {
+            .Tic => {
+                envejecer(mut n.m)
+                if n.mic && n.salida { n.ambos = std.num.min<u64>(9, n.ambos + 1) }
+                if !n.mic { n.sin_mic = std.num.min<u64>(9, n.sin_mic + 1) }
+                if n.sin_mic >= T.sin_mic_ms { n.cerrada = false }
+                n.m.revisar(HORA)
+            }
+            .Ruido => {
+                n.m.se_oye(HORA)
+                []
+            }
+            .F10 => n.m.ordenar(HORA, .Alternar)
+            .Descartar => n.m.ordenar(HORA, .Descartar)
+            _ => {
+                n.mic = a == .Mic || a == .Ambos
+                n.salida = a == .Salida || a == .Ambos
+                if n.mic { n.sin_mic = 0 }
+                if !n.mic || !n.salida { n.ambos = 0 }
+                n.m.sonido_cambio(HORA, app(if n.mic { "m" } else { "" }, if n.salida { "s" } else { "" }))
+            }
+        }
+        let ahora = n.m.grabando()
+        let pedida = a == .F10 || a == .Descartar
+        if !antes && ahora && !pedida {
+            if !m.automatica { n.mal = "graba sola sin permiso" }
+            if n.ambos < T.deteccion_ms { n.mal = "graba sin micrófono y salida a la vez" }
+            if n.cerrada { n.mal = "vuelve a grabar una llamada cerrada" }
+        }
+        if antes && !ahora && (pedida || (n.sin_mic < T.sin_mic_ms)) { n.cerrada = n.sin_mic < T.sin_mic_ms }
+        if a == .Descartar && !antes { n.cerrada = n.sin_mic < T.sin_mic_ms }
+        if ahora && !antes {
+            for h in hechos { if h is .Empezar { tipo, .. } { n.llamada = tipo == .Llamada } }
+        }
+        if ahora && n.llamada && n.sin_mic >= T.sin_mic_ms { n.mal = "sigue grabando una llamada terminada" }
+        if a == .Descartar && ahora { n.mal = "graba tras descartar" }
+        if a == .F10 && ahora == antes { n.mal = "F10 no hace nada" }
+        // Cada cambio de estado lo cuenta exactamente una acción.
+        let empieza: u64 = 0
+        let acaba: u64 = 0
+        for h in hechos {
+            match h {
+                .Empezar { .. } => empieza += 1
+                .Terminar { .. } | .Borrar => acaba += 1
+                _ => {}
+            }
+        }
+        if empieza + (if antes { 1u64 } else { 0u64 }) != acaba + (if ahora { 1u64 } else { 0u64 }) { n.mal = "las acciones no cuadran con el estado" }
+        if n.m.plazo() is .Some(p) && p <= HORA { n.mal = "un plazo vencido no se atiende" }
+        if !ahora { n.llamada = false }
+        .Some(n)
+    }
+    fn check(_m: Self, s: Mundo, mut broken: Vec<verify.FailureId>) {
+        if !s.mal.is_empty() { broken.push(verify.FailureId.in_suite("grabadora", "paso", .Custom(s.mal.clone()))) }
+    }
+}
+
+impl verify.Named<Paso> for Modelo { fn action_name(_m: Self, a: Paso) -> str { "$a" } }
+
+test "ningún orden de sucesos rompe las reglas" {
+    for automatica in [true, false] {
+        let s = verify.spec<Modelo, Mundo, Paso>(Modelo { automatica })
+        let e = s.try_explore(.{ name: "grabadora" })
+        if e.verdict is .Violated { detail, .. } { dbg(detail.clone()) }
+        if e.verdict is .Proved(.Graph { states, edges, .. }) { dbg((states, edges)) }
+        assert e.verdict is .Proved { .. }
+    }
+}

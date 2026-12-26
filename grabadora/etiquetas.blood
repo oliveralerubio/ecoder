@@ -1,0 +1,149 @@
+namespace grabadora
+
+/// Un mensaje del servidor de sonido que no cumple el protocolo.
+@derive(Copy, Show)
+pub struct MalMensaje { en: u64 }
+
+priv const NADA: u32 = 0xffff_ffff
+
+// Cada valor del protocolo lleva delante un byte con su tipo (tagstruct.c de PulseAudio).
+
+priv fn poner_u8(mut b: std.bytes.Bytes, v: u8) {
+    b.push_byte('B')
+    b.push_byte(v)
+}
+
+priv fn poner_u32(mut b: std.bytes.Bytes, v: u32) {
+    b.push_byte('L')
+    b.push_u32_be(v)
+}
+
+priv fn poner_si(mut b: std.bytes.Bytes, v: bool) { b.push_byte(if v { '1' } else { '0' }) }
+
+priv fn poner_texto(mut b: std.bytes.Bytes, v: str) {
+    b.push_byte('t')
+    b.push_str(v)
+    b.push_byte(0)
+}
+
+priv fn poner_datos(mut b: std.bytes.Bytes, v: [u8]) {
+    b.push_byte('x')
+    b.push_u32_be(v.len().to_u32())
+    b.push_bytes(v)
+}
+
+priv fn poner_propiedades(mut b: std.bytes.Bytes, pares: [(str, str)]) {
+    b.push_byte('P')
+    for p in pares {
+        let valor: Vec<u8> = std.bytes.of_str(p.1)
+        valor.push(0)
+        poner_texto(mut b, p.0)
+        poner_u32(mut b, valor.len().to_u32())
+        poner_datos(mut b, valor)
+    }
+    b.push_byte('N')
+}
+
+/// Recorre los valores de un mensaje. Nunca sale de `d`, diga lo que diga el servidor.
+@derive(Copy)
+pub struct Lector { pos: u64 = 0 }
+
+pub fn Lector.cruda(mut l: Lector, d: [u8], n: u64) -> u64 fails { MalMensaje } {
+    if n > d.len() - l.pos { fail MalMensaje { en: l.pos } }
+    let desde = l.pos
+    l.pos += n
+    desde
+}
+
+pub fn Lector.tipo(mut l: Lector, d: [u8]) -> u8 fails { MalMensaje } { d[l.cruda(d, 1)?] }
+
+priv fn Lector.crudo32(mut l: Lector, d: [u8]) -> u32 fails { MalMensaje } { std.bytes.load_u32_be(d, l.cruda(d, 4)?) }
+
+pub fn Lector.u32(mut l: Lector, d: [u8]) -> u32 fails { MalMensaje } {
+    if l.tipo(d)? != 'L' { fail MalMensaje { en: l.pos - 1 } }
+    l.crudo32(d)?
+}
+
+pub fn Lector.si(mut l: Lector, d: [u8]) -> bool fails { MalMensaje } {
+    match l.tipo(d)? {
+        '1' => true
+        '0' => false
+        _ => fail MalMensaje { en: l.pos - 1 }
+    }
+}
+
+priv fn Lector.hasta_cero(mut l: Lector, d: [u8]) -> str fails { MalMensaje } {
+    let desde = l.pos
+    while l.pos < d.len() && d[l.pos] != 0 { l.pos += 1 }
+    let fin = l.cruda(d, 1)?
+    std.text.from_utf8_lossy(d[desde..fin])
+}
+
+pub fn Lector.texto(mut l: Lector, d: [u8]) -> str fails { MalMensaje } {
+    match l.tipo(d)? {
+        't' => l.hasta_cero(d)?
+        'N' => ""
+        _ => fail MalMensaje { en: l.pos - 1 }
+    }
+}
+
+/// Recorre un diccionario y devuelve los valores de `claves`, en su orden, vacíos si no están.
+pub fn Lector.propiedades(mut l: Lector, d: [u8], claves: [str]) -> Vec<str> fails { MalMensaje } {
+    if l.tipo(d)? != 'P' { fail MalMensaje { en: l.pos - 1 } }
+    let salida: Vec<str> = []
+    for _ in claves { salida.push("") }
+    loop {
+        let t = l.tipo(d)?
+        if t == 'N' { return salida }
+        if t != 't' { fail MalMensaje { en: l.pos - 1 } }
+        let clave = l.hasta_cero(d)?
+        let _ = l.u32(d)?
+        if l.tipo(d)? != 'x' { fail MalMensaje { en: l.pos - 1 } }
+        let n = l.crudo32(d)?.to_u64()
+        let desde = l.cruda(d, n)?
+        for i in 0..claves.len() {
+            if clave == claves[i] {
+                let fin = desde + n
+                while fin > desde && d[fin - 1] == 0 { fin -= 1 }
+                salida[i] = std.text.from_utf8_lossy(d[desde..fin])
+            }
+        }
+    }
+}
+
+/// Salta `n` valores, sean del tipo que sean.
+pub fn Lector.saltar(mut l: Lector, d: [u8], n: u64) fails { MalMensaje } {
+    for _ in 0..n {
+        match l.tipo(d)? {
+            '1' | '0' | 'N' => {}
+            'B' => { let _ = l.cruda(d, 1)? }
+            'L' | 'V' => { let _ = l.cruda(d, 4)? }
+            'R' | 'r' | 'U' | 'T' => { let _ = l.cruda(d, 8)? }
+            'a' => { let _ = l.cruda(d, 6)? }
+            't' => { let _ = l.hasta_cero(d)? }
+            'x' => {
+                let largo = l.crudo32(d)?.to_u64()
+                let _ = l.cruda(d, largo)?
+            }
+            'm' => {
+                let canales = d[l.cruda(d, 1)?].to_u64()
+                let _ = l.cruda(d, canales)?
+            }
+            'v' => {
+                let canales = d[l.cruda(d, 1)?].to_u64()
+                let _ = l.cruda(d, canales * 4)?
+            }
+            'P' => {
+                l.pos -= 1
+                let _ = l.propiedades(d, [])?
+            }
+            // Un formato es un `u8` y un diccionario.
+            'f' => {
+                if l.tipo(d)? != 'B' { fail MalMensaje { en: l.pos - 1 } }
+                let _ = l.cruda(d, 1)?
+                let _ = l.propiedades(d, [])?
+            }
+            _ => fail MalMensaje { en: l.pos - 1 }
+        }
+    }
+}

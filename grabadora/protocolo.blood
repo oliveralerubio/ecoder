@@ -1,1 +1,394 @@
 namespace grabadora
+
+/// El protocolo nativo de PulseAudio, sin tocar el socket: entran bytes, salen bytes y sucesos.
+/// Lo atiende PipeWire. Referencias: `native-common.h`, `tagstruct.c` y `protocol-native.c` de PulseAudio.
+priv const VERSION: u32 = 35
+
+priv const C_ERROR: u32 = 0
+priv const C_RESPUESTA: u32 = 2
+priv const C_CREAR_GRABACION: u32 = 5
+priv const C_BORRAR_GRABACION: u32 = 6
+priv const C_AUTENTICAR: u32 = 8
+priv const C_NOMBRE: u32 = 9
+priv const C_SERVIDOR: u32 = 20
+priv const C_FUENTES: u32 = 24
+priv const C_REPRODUCEN: u32 = 30
+priv const C_GRABAN: u32 = 32
+priv const C_SUSCRIBIR: u32 = 35
+priv const C_GRABACION_MUERTA: u32 = 65
+priv const C_SUCESO: u32 = 66
+
+/// Salidas, fuentes, flujos de los dos tipos y servidor.
+priv const MASCARA_SUCESOS: u32 = 0x8f
+
+/// 200 ms de S16 mono a 16 kHz.
+priv const FRAGMENTO: u32 = 6400
+priv const MAX_MENSAJE: u64 = 16_777_216
+priv const CABECERA: u64 = 20
+
+pub const MIC: u64 = 0
+pub const SISTEMA: u64 = 1
+
+/// Una app que usa el sonido. `dispositivo` es el índice de la fuente (si graba) o de la salida (si suena).
+@derive(Eq)
+priv struct Flujo {
+    dispositivo: u32
+    pausado: bool
+    binario: str
+    app: str
+}
+
+@derive(Eq)
+priv struct Fuente {
+    indice: u32
+    nombre: str
+    /// La salida que copia, si es un monitor.
+    salida: str = ""
+}
+
+/// Lo que responde el servidor, tal cual.
+@derive(Eq)
+priv struct Crudo {
+    salida: str = ""
+    mic: str = ""
+    fuentes: Vec<Fuente>
+    graban: Vec<Flujo>
+    suenan: Vec<Flujo>
+}
+
+@derive(Copy, Eq)
+priv enum Espera { Autenticar, Nombre, Suscribir, Servidor, Fuentes, Graban, Suenan, Crear { pista: u64 }, Borrar }
+
+@derive(Copy, Eq)
+priv enum Pista {
+    Cerrada
+    /// `sobra`: se pidió cerrarla antes de que el servidor la creara.
+    Pedida { sobra: bool }
+    Viva { canal: u32 }
+}
+
+pub struct Pulso {
+    priv entrada: std.bytes.Bytes
+    /// Bytes por enviar al servidor. Quien los envía la vacía.
+    pub salida: std.bytes.Bytes
+    priv marca: u32 = 0
+    priv espera: Vec<(u32, Espera)>
+    priv crudo: Crudo
+    priv faltan: u64 = 0
+    /// Algo cambió desde la última consulta.
+    pub cambio: bool = false
+    pub lista: bool = false
+    priv nueva: bool = false
+    priv pistas: [Pista; 2]
+    /// Audio recibido de cada pista. Quien lo usa la vacía.
+    pub pcm: Vec<std.bytes.Bytes>
+}
+
+/// Empieza la conversación: la autenticación queda en `salida`.
+pub fn Pulso.nuevo() -> Pulso {
+    let p = Pulso {
+        entrada: std.bytes.Bytes.new()
+        salida: std.bytes.Bytes.new()
+        espera: []
+        crudo: Crudo { fuentes: [], graban: [], suenan: [] }
+        pistas: [.Cerrada, .Cerrada]
+        pcm: [std.bytes.Bytes.new(), std.bytes.Bytes.new()]
+    }
+    // Sin los bits altos de la versión, el servidor no usa memoria compartida: el audio llega por el socket.
+    let c = std.bytes.Bytes.new()
+    poner_u32(mut c, VERSION)
+    // PipeWire no mira la clave, pero exige sus 256 bytes.
+    let clave: [u8; 256] = [0; 256]
+    poner_datos(mut c, clave)
+    p.pedir(C_AUTENTICAR, .Autenticar, c)
+    p
+}
+
+priv fn Pulso.pedir(mut p: Pulso, orden: u32, espera: Espera, cuerpo: [u8]) {
+    p.marca += 1
+    p.salida.push_u32_be((cuerpo.len() + 10).to_u32())
+    p.salida.push_u32_be(NADA)
+    for _ in 0..3 { p.salida.push_u32_be(0) }
+    poner_u32(mut p.salida, orden)
+    poner_u32(mut p.salida, p.marca)
+    p.salida.push_bytes(cuerpo)
+    p.espera.push((p.marca, espera))
+}
+
+/// Pide otra vez quién usa el sonido. La respuesta sale por `instantanea`.
+pub fn Pulso.consultar(mut p: Pulso) {
+    if !p.lista || p.faltan > 0 { return }
+    p.cambio = false
+    p.faltan = 4
+    p.crudo = Crudo { fuentes: [], graban: [], suenan: [] }
+    p.pedir(C_SERVIDOR, .Servidor, [])
+    p.pedir(C_FUENTES, .Fuentes, [])
+    p.pedir(C_GRABAN, .Graban, [])
+    p.pedir(C_REPRODUCEN, .Suenan, [])
+}
+
+/// El resultado de la última consulta, una sola vez.
+pub fn Pulso.instantanea(mut p: Pulso, apps: Vec<str>) -> Option<Instantanea> {
+    if !p.nueva { return .None }
+    p.nueva = false
+    .Some(resumir(p.crudo, apps))
+}
+
+pub fn Pulso.cerrada(p: Pulso, pista: u64) -> bool { p.pistas[pista] is .Cerrada }
+
+/// Pide grabar `dispositivo` en `pista`, que debe estar cerrada.
+pub fn Pulso.abrir(mut p: Pulso, pista: u64, dispositivo: str) {
+    if !p.lista || !p.cerrada(pista) { return }
+    let c = std.bytes.Bytes.new()
+    c.push_byte('a')
+    c.push_byte(3) // S16LE
+    c.push_byte(1)
+    c.push_u32_be(16_000)
+    c.push_byte('m')
+    c.push_byte(1)
+    c.push_byte(0)
+    poner_u32(mut c, NADA)
+    poner_texto(mut c, dispositivo)
+    poner_u32(mut c, NADA)
+    poner_si(mut c, false)
+    poner_u32(mut c, FRAGMENTO)
+    for _ in 0..8 { poner_si(mut c, false) }
+    poner_si(mut c, true) // ajustar la latencia al fragmento
+    // Sin esto, el gestor de sesión puede volver a un dispositivo o un volumen de otra vez.
+    poner_propiedades(mut c, [
+        ("media.name", if pista == MIC { "Micrófono" } else { "Audio de la llamada" })
+        ("state.restore-target", "false")
+        ("state.restore-props", "false")
+    ])
+    poner_u32(mut c, NADA)
+    for _ in 0..3 { poner_si(mut c, false) }
+    poner_u8(mut c, 0)
+    c.push_byte('v')
+    c.push_byte(1)
+    c.push_u32_be(0x10000)
+    for _ in 0..5 { poner_si(mut c, false) }
+    p.pistas[pista] = .Pedida { sobra: false }
+    p.pedir(C_CREAR_GRABACION, .Crear { pista }, c)
+}
+
+/// Deja de grabar `pista`. Lo que ya llegó sigue en `pcm`.
+pub fn Pulso.cerrar(mut p: Pulso, pista: u64) {
+    match p.pistas[pista] {
+        .Cerrada => {}
+        .Pedida { .. } => p.pistas[pista] = .Pedida { sobra: true }
+        .Viva { canal } => {
+            p.borrar(canal)
+            p.pistas[pista] = .Cerrada
+        }
+    }
+}
+
+priv fn Pulso.borrar(mut p: Pulso, canal: u32) {
+    let c = std.bytes.Bytes.new()
+    poner_u32(mut c, canal)
+    p.pedir(C_BORRAR_GRABACION, .Borrar, c)
+}
+
+/// Procesa los bytes recibidos. Si falla, la conexión ya no sirve.
+pub fn Pulso.recibir(mut p: Pulso, bytes: [u8]) fails { MalMensaje } {
+    p.entrada.push_bytes(bytes)
+    let todo = std.mem.replace(mut p.entrada, std.bytes.Bytes.new())
+    let i: u64 = 0
+    while todo.len() - i >= CABECERA {
+        let largo = std.bytes.load_u32_be(todo, i).to_u64()
+        let canal = std.bytes.load_u32_be(todo, i + 4)
+        if largo > MAX_MENSAJE { fail MalMensaje { en: i } }
+        if todo.len() - i - CABECERA < largo { break }
+        i += CABECERA
+        if canal == NADA { p.mensaje(todo.view_range(i, i + largo))? } else {
+            for k in 0..2 {
+                if p.pistas[k] is .Viva(c) && c == canal { p.pcm[k].push_bytes(todo.view_range(i, i + largo)) }
+            }
+        }
+        i += largo
+    }
+    todo.consume(i)
+    p.entrada = move todo
+}
+
+priv fn Pulso.mensaje(mut p: Pulso, d: [u8]) fails { MalMensaje } {
+    let l = Lector {}
+    let orden = l.u32(d)?
+    let marca = l.u32(d)?
+    match orden {
+        C_RESPUESTA => {
+            let e = p.tomar_espera(marca)
+            if e is .Some(e) { p.respuesta(e, d, mut l)? }
+        }
+        C_ERROR => {
+            match p.tomar_espera(marca) {
+                .Some(.Crear { pista }) => p.pistas[pista] = .Cerrada
+                .Some(.Borrar) | .None => {}
+                _ => fail MalMensaje { en: 0 }
+            }
+        }
+        C_GRABACION_MUERTA => {
+            let canal = l.u32(d)?
+            for k in 0..2 { if p.pistas[k] is .Viva(c) && c == canal { p.pistas[k] = .Cerrada } }
+            p.cambio = true
+        }
+        C_SUCESO => p.cambio = true
+        _ => {}
+    }
+}
+
+priv fn Pulso.tomar_espera(mut p: Pulso, marca: u32) -> Option<Espera> {
+    for i in 0..p.espera.len() {
+        if p.espera[i].0 == marca {
+            let e = p.espera[i].1
+            let _ = p.espera.try_remove(i)
+            return .Some(e)
+        }
+    }
+    .None
+}
+
+priv fn Pulso.respuesta(mut p: Pulso, e: Espera, d: [u8], mut l: Lector) fails { MalMensaje } {
+    match e {
+        .Autenticar => {
+            // Desde la 34 los puertos llevan dos campos más; las anteriores no se leen.
+            if (l.u32(d)? & 0xffff) < 34 { fail MalMensaje { en: l.pos } }
+            let c = std.bytes.Bytes.new()
+            poner_propiedades(mut c, [
+                ("application.name", "oido"), ("application.process.binary", "oido"), ("application.icon_name", "audio-input-microphone")
+            ])
+            p.pedir(C_NOMBRE, .Nombre, c)
+        }
+        .Nombre => {
+            let c = std.bytes.Bytes.new()
+            poner_u32(mut c, MASCARA_SUCESOS)
+            p.pedir(C_SUSCRIBIR, .Suscribir, c)
+        }
+        .Suscribir => {
+            p.lista = true
+            p.cambio = true
+        }
+        .Servidor => {
+            l.saltar(d, 5)?
+            p.crudo.salida = l.texto(d)?
+            p.crudo.mic = l.texto(d)?
+            p.contar()
+        }
+        .Fuentes => {
+            while l.pos < d.len() { p.crudo.fuentes.push(leer_fuente(d, mut l)?) }
+            p.contar()
+        }
+        .Graban => {
+            while l.pos < d.len() { p.crudo.graban.push(leer_flujo(d, mut l, true)?) }
+            p.contar()
+        }
+        .Suenan => {
+            while l.pos < d.len() { p.crudo.suenan.push(leer_flujo(d, mut l, false)?) }
+            p.contar()
+        }
+        .Crear { pista } => {
+            let canal = l.u32(d)?
+            if p.pistas[pista] is .Pedida(sobra) && sobra {
+                p.borrar(canal)
+                p.pistas[pista] = .Cerrada
+            } else { p.pistas[pista] = .Viva { canal } }
+        }
+        .Borrar => {}
+    }
+}
+
+priv fn Pulso.contar(mut p: Pulso) {
+    p.faltan -= 1
+    p.nueva = p.faltan == 0
+}
+
+priv fn leer_fuente(d: [u8], mut l: Lector) -> Fuente fails { MalMensaje } {
+    let indice = l.u32(d)?
+    let nombre = l.texto(d)?
+    l.saltar(d, 7)?
+    let salida = l.texto(d)?
+    l.saltar(d, 9)?
+    let puertos = l.u32(d)?.to_u64()
+    if puertos > d.len() { fail MalMensaje { en: l.pos } }
+    l.saltar(d, puertos * 6 + 1)?
+    if l.tipo(d)? != 'B' { fail MalMensaje { en: l.pos } }
+    let formatos = d[l.cruda(d, 1)?].to_u64()
+    l.saltar(d, formatos)?
+    Fuente { indice, nombre, salida }
+}
+
+priv fn leer_flujo(d: [u8], mut l: Lector, graba: bool) -> Flujo fails { MalMensaje } {
+    l.saltar(d, 4)?
+    let dispositivo = l.u32(d)?
+    // Los que suenan llevan además el volumen y el silencio antes de las propiedades.
+    l.saltar(d, if graba { 6 } else { 8 })?
+    let p = l.propiedades(d, ["application.process.binary", "application.name"])?
+    let pausado = l.si(d)?
+    l.saltar(d, if graba { 5 } else { 3 })?
+    Flujo { dispositivo, pausado, binario: p[0].clone(), app: p[1].clone() }
+}
+
+/// Una app de la lista que ahora mismo usa el sonido.
+@derive(Eq, Hash)
+pub struct AppSonido {
+    /// El texto de `apps` con el que coincide: une los procesos de un mismo navegador.
+    pub clave: str
+    pub nombre: str
+    /// Los micrófonos que tiene abiertos.
+    pub mics: Vec<str>
+    /// Los monitores de las salidas por las que suena.
+    pub salidas: Vec<str>
+}
+
+@derive(Eq, Hash)
+pub struct Instantanea {
+    pub mic: str
+    pub salida: str
+    pub apps: Vec<AppSonido>
+}
+
+priv fn clave_de(f: Flujo, apps: Vec<str>) -> Option<str> {
+    let quien = std.text.ascii_lower_str("${f.binario} ${f.app}")
+    for a in apps { if !a.is_empty() && quien.contains(std.text.ascii_lower_str(a)) { return .Some(a.clone()) } }
+    .None
+}
+
+priv fn monitor_de(c: Crudo, salida: str) -> str {
+    for f in c.fuentes { if !salida.is_empty() && f.salida == salida { return f.nombre.clone() } }
+    ""
+}
+
+priv fn anotar(mut i: Instantanea, clave: str, f: Flujo, dispositivo: str, graba: bool) {
+    let k = i.apps.len()
+    for j in 0..i.apps.len() { if i.apps[j].clave == clave { k = j } }
+    if k == i.apps.len() { i.apps.push(AppSonido { clave: clave.clone(), nombre: f.app.clone(), mics: [], salidas: [] }) }
+    if graba { i.apps[k].mics.push(dispositivo.clone()) } else {
+        // El flujo que suena tiene el nombre limpio; el del micrófono suele decir «input».
+        i.apps[k].nombre = f.app.clone()
+        i.apps[k].salidas.push(dispositivo.clone())
+    }
+}
+
+/// Reduce la respuesta del servidor a lo que decide la grabación.
+priv fn resumir(c: Crudo, apps: Vec<str>) -> Instantanea {
+    let i = Instantanea { mic: c.mic.clone(), salida: monitor_de(c, c.salida), apps: [] }
+    // Sin micrófono, el servidor da por defecto el monitor de la salida, que no es una voz.
+    for f in c.fuentes { if f.nombre == i.mic && !f.salida.is_empty() { i.mic = "" } }
+    for f in c.graban {
+        if f.pausado { continue }
+        let .Some(clave) = clave_de(f, apps) else { continue }
+        for s in c.fuentes {
+            // Grabar un monitor es compartir pantalla con sonido, no hablar.
+            if s.indice == f.dispositivo && s.salida.is_empty() { anotar(mut i, clave, f, s.nombre, true) }
+        }
+    }
+    for f in c.suenan {
+        if f.pausado { continue }
+        let .Some(clave) = clave_de(f, apps) else { continue }
+        for s in c.fuentes {
+            // En PipeWire una salida y su monitor comparten índice.
+            if s.indice == f.dispositivo && !s.salida.is_empty() { anotar(mut i, clave, f, s.nombre, false) }
+        }
+    }
+    i
+}

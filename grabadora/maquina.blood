@@ -1,0 +1,263 @@
+namespace grabadora
+
+// Decide cuándo grabar. No toca nada: recibe sucesos con su hora y devuelve qué hacer.
+// Las horas son milisegundos de un reloj monótono.
+
+@derive(Copy, Eq, Hash)
+pub struct Tiempos {
+    pub deteccion_ms: u64 = 12_000
+    pub sin_mic_ms: u64 = 45_000
+    pub silencio_manual_ms: u64 = 300_000
+    pub silencio_llamada_ms: u64 = 900_000
+    pub minimo_ms: u64 = 10_000
+    /// Lo que se conserva tras el último sonido al terminar por silencio.
+    pub cola_ms: u64 = 2_000
+}
+
+@derive(Copy, Eq, Show, Hash)
+pub enum Tipo { Llamada, Manual }
+
+@derive(Copy, Eq, Show)
+pub enum Orden {
+    /// F10: empieza o termina.
+    Alternar
+    Grabar
+    /// Borra lo que se graba o, si no se graba, ignora la llamada actual.
+    Descartar
+}
+
+/// Por qué termina una grabación sin que lo pida la llamada ni el usuario.
+@derive(Copy, Eq, Show)
+pub enum Corte { SinDisco, Suspension, Cierre }
+
+@derive(Eq, Show)
+pub enum Accion {
+    Empezar { tipo: Tipo, clave: str, nombre: str }
+    /// Los dispositivos que debe grabar cada pista. Vacío: ninguno.
+    Usar { mic: str, salida: str }
+    /// Una grabación manual resultó ser la de esta app.
+    Nombrar { clave: str, nombre: str }
+    Preguntar { clave: str, nombre: str }
+    /// Cerrar y procesar lo grabado hasta `hasta_ms`.
+    Terminar { hasta_ms: u64 }
+    /// Cerrar y borrar.
+    Borrar
+}
+
+/// Una app con el micrófono abierto, o que lo tuvo hace menos de `sin_mic_ms`: eso es una llamada.
+@derive(Eq, Hash)
+priv struct Llamada {
+    clave: str
+    nombre: str
+    mics: Vec<str>
+    salidas: Vec<str>
+    /// Desde cuándo tiene micrófono y salida a la vez.
+    ambos_desde: Option<u64> = .None
+    sin_mic_desde: Option<u64> = .None
+    /// No se graba sola: el usuario la terminó, la descartó o dijo que no.
+    vetada: bool = false
+    preguntada: bool = false
+}
+
+@derive(Eq, Hash)
+priv struct Grabacion {
+    tipo: Tipo
+    /// La llamada que marca los dispositivos, o vacío.
+    clave: str
+    inicio: u64
+    ultimo_sonido: u64
+    mic: str = ""
+    salida: str = ""
+}
+
+@derive(Eq, Hash)
+pub struct Maquina {
+    priv tiempos: Tiempos
+    priv automatica: bool
+    priv llamadas: Vec<Llamada>
+    priv mic: str = ""
+    priv salida: str = ""
+    priv grabacion: Option<Grabacion> = .None
+}
+
+pub fn Maquina.nueva(automatica: bool, tiempos: Tiempos) -> Maquina { Maquina { tiempos, automatica, llamadas: [] } }
+
+pub fn Maquina.grabando(m: Maquina) -> bool { m.grabacion is .Some(_) }
+
+priv fn busca(m: Maquina, clave: str) -> Option<u64> {
+    for i in 0..m.llamadas.len() { if m.llamadas[i].clave == clave { return .Some(i) } }
+    .None
+}
+
+priv fn pasaron(desde: Option<u64>, ahora: u64, ms: u64) -> bool {
+    if desde is .Some(d) { ahora >= d + ms } else { false }
+}
+
+/// Cambió quién usa el sonido.
+pub fn Maquina.sonido_cambio(mut m: Maquina, ahora: u64, i: Instantanea) -> Vec<Accion> {
+    m.mic = i.mic.clone()
+    m.salida = i.salida.clone()
+    for a in i.apps {
+        if !a.mics.is_empty() && busca(m, a.clave) is .None {
+            m.llamadas.push(Llamada { clave: a.clave.clone(), nombre: a.nombre.clone(), mics: [], salidas: [] })
+        }
+    }
+    for l in mut m.llamadas {
+        l.mics = []
+        l.salidas = []
+        for a in i.apps {
+            if a.clave == l.clave {
+                l.mics = a.mics.clone()
+                l.salidas = a.salidas.clone()
+                if !a.salidas.is_empty() { l.nombre = a.nombre.clone() }
+            }
+        }
+        if l.mics.is_empty() { l.sin_mic_desde = .Some(l.sin_mic_desde ?? ahora) } else { l.sin_mic_desde = .None }
+        if l.mics.is_empty() || l.salidas.is_empty() { l.ambos_desde = .None } else { l.ambos_desde = .Some(l.ambos_desde ?? ahora) }
+    }
+    m.revisar(ahora)
+}
+
+/// Pasó el tiempo. Hay que llamarla, como tarde, a la hora de `plazo`.
+pub fn Maquina.revisar(mut m: Maquina, ahora: u64) -> Vec<Accion> {
+    let salida: Vec<Accion> = []
+    // Una llamada termina al llevar un rato sin micrófono, y con ella su veto.
+    let i: u64 = 0
+    while i < m.llamadas.len() {
+        if !pasaron(m.llamadas[i].sin_mic_desde, ahora, m.tiempos.sin_mic_ms) {
+            i += 1
+            continue
+        }
+        let clave = m.llamadas[i].clave.clone()
+        let _ = m.llamadas.try_remove(i)
+        if m.grabacion is .Some(g) && g.clave == clave {
+            if g.tipo == .Llamada { salida.push(m.terminar(ahora)) } else { m.seguir("") }
+        }
+    }
+    if m.grabacion is .Some(g) {
+        let limite = if g.tipo == .Llamada { m.tiempos.silencio_llamada_ms } else { m.tiempos.silencio_manual_ms }
+        if ahora >= g.ultimo_sonido + limite {
+            let hasta = g.ultimo_sonido + m.tiempos.cola_ms
+            m.vetar()
+            salida.push(m.terminar(hasta))
+        }
+    }
+    for k in 0..m.llamadas.len() {
+        let l = m.llamadas[k].clone()
+        if l.vetada || !pasaron(l.ambos_desde, ahora, m.tiempos.deteccion_ms) { continue }
+        if m.grabacion is .Some(g) {
+            if g.clave.is_empty() {
+                m.seguir(l.clave)
+                salida.push(.Nombrar { clave: l.clave.clone(), nombre: l.nombre.clone() })
+            }
+        } else if m.automatica {
+            salida.push(m.empezar(ahora, .Llamada, l.clave, l.nombre))
+        } else if !l.preguntada {
+            m.llamadas[k].preguntada = true
+            salida.push(.Preguntar { clave: l.clave.clone(), nombre: l.nombre.clone() })
+        }
+    }
+    m.elegir(mut salida)
+    salida
+}
+
+pub fn Maquina.ordenar(mut m: Maquina, ahora: u64, o: Orden) -> Vec<Accion> {
+    let salida: Vec<Accion> = []
+    let graba = m.grabando()
+    if graba && o != .Grabar {
+        m.vetar()
+        if o == .Descartar {
+            m.grabacion = .None
+            salida.push(.Borrar)
+        } else { salida.push(m.terminar(ahora)) }
+    } else if !graba && o == .Descartar { m.vetar() } else if !graba {
+        let clave = ""
+        let nombre = ""
+        for l in m.llamadas {
+            if clave.is_empty() && l.ambos_desde is .Some(_) {
+                clave = l.clave.clone()
+                nombre = l.nombre.clone()
+            }
+        }
+        salida.push(m.empezar(ahora, if clave.is_empty() { .Manual } else { .Llamada }, clave, nombre))
+        m.elegir(mut salida)
+    }
+    salida
+}
+
+/// Algo externo obliga a cerrar. Lo grabado se procesa.
+pub fn Maquina.cortar(mut m: Maquina, ahora: u64, c: Corte) -> Vec<Accion> {
+    // Tras suspender, la llamada tiene que volver a demostrar que sigue viva.
+    for l in mut m.llamadas { if l.ambos_desde is .Some(_) { l.ambos_desde = .Some(ahora) } }
+    if !m.grabando() { return [] }
+    if c == .SinDisco { m.vetar() }
+    [m.terminar(ahora)]
+}
+
+/// Se oyó algo en alguna pista.
+pub fn Maquina.se_oye(mut m: Maquina, ahora: u64) {
+    if m.grabacion is .Some(g) {
+        let n = g.clone()
+        n.ultimo_sonido = ahora
+        m.grabacion = .Some(n)
+    }
+}
+
+/// Cuándo puede pasar algo sin que llegue ningún suceso.
+pub fn Maquina.plazo(m: Maquina) -> Option<u64> {
+    let p = std.u64.MAX
+    for l in m.llamadas {
+        if l.sin_mic_desde is .Some(d) { p = std.num.min<u64>(p, d + m.tiempos.sin_mic_ms) }
+        let espera = !l.vetada && match m.grabacion {
+            .Some(g) => g.clave.is_empty()
+            .None => m.automatica || !l.preguntada
+        }
+        if espera { if l.ambos_desde is .Some(d) { p = std.num.min<u64>(p, d + m.tiempos.deteccion_ms) } }
+    }
+    if m.grabacion is .Some(g) {
+        p = std.num.min<u64>(p, g.ultimo_sonido + (if g.tipo == .Llamada { m.tiempos.silencio_llamada_ms } else { m.tiempos.silencio_manual_ms }))
+    }
+    if p == std.u64.MAX { .None } else { .Some(p) }
+}
+
+priv fn Maquina.vetar(mut m: Maquina) { for l in mut m.llamadas { l.vetada = true } }
+
+priv fn Maquina.seguir(mut m: Maquina, clave: str) {
+    if m.grabacion is .Some(g) {
+        let n = g.clone()
+        n.clave = clave.clone()
+        m.grabacion = .Some(n)
+    }
+}
+
+priv fn Maquina.empezar(mut m: Maquina, ahora: u64, tipo: Tipo, clave: str, nombre: str) -> Accion {
+    m.grabacion = .Some(Grabacion { tipo, clave: clave.clone(), inicio: ahora, ultimo_sonido: ahora })
+    .Empezar { tipo, clave: clave.clone(), nombre: nombre.clone() }
+}
+
+priv fn Maquina.terminar(mut m: Maquina, hasta: u64) -> Accion {
+    let inicio = if m.grabacion is .Some(g) { g.inicio } else { hasta }
+    m.grabacion = .None
+    if hasta < inicio + m.tiempos.minimo_ms { .Borrar } else { .Terminar { hasta_ms: hasta } }
+}
+
+/// Conserva el dispositivo actual mientras la app lo siga usando, para no saltar entre dos.
+priv fn preferir(actual: str, usa: Vec<str>) -> str {
+    if usa.is_empty() || usa.contains(actual) { actual.clone() } else { usa[0].clone() }
+}
+
+priv fn Maquina.elegir(mut m: Maquina, mut salida: Vec<Accion>) {
+    let .Some(g) = m.grabacion else { return }
+    let n = g.clone()
+    if busca(m, g.clave) is .Some(k) {
+        n.mic = preferir(if g.mic.is_empty() { m.mic } else { g.mic }, m.llamadas[k].mics)
+        n.salida = preferir(if g.salida.is_empty() { m.salida } else { g.salida }, m.llamadas[k].salidas)
+    } else {
+        n.mic = m.mic.clone()
+        n.salida = m.salida.clone()
+    }
+    if n.mic != g.mic || n.salida != g.salida {
+        salida.push(.Usar { mic: n.mic.clone(), salida: n.salida.clone() })
+        m.grabacion = .Some(n)
+    }
+}

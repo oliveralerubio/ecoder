@@ -1,0 +1,73 @@
+namespace grabadora
+
+/// Un hueco mayor es una parada de verdad (cambio de dispositivo, servidor atascado) y se rellena en el acto.
+priv const HUECO_MS: u64 = 500
+/// Desvíos que se corrigen. Las dos pistas siguen el mismo reloj, así que entre ellas no pasan de la suma: 80 ms.
+priv const SOBRA_MS: u64 = 30
+priv const FALTA_MS: u64 = 50
+/// El reloj de cada dispositivo se adelanta o atrasa muy poco a poco; el retraso de los bloques varía
+/// mucho más. El menor retraso de una ventana es el desvío real.
+priv const VENTANA_MS: u64 = 10_000
+
+/// Qué hacer con un bloque recién llegado: primero `silencio` y luego el bloque sin sus primeras `descartar` muestras.
+@derive(Copy, Eq, Show)
+pub struct Ajuste {
+    pub silencio: u64 = 0
+    pub descartar: u64 = 0
+}
+
+/// Mantiene una pista pegada al reloj monótono: la muestra `n` es la del milisegundo `n / 16`.
+@derive(Copy)
+pub struct Alineacion {
+    /// Muestras de la pista, con los rellenos.
+    pub escritas: u64 = 0
+    priv nueva: bool = true
+    priv menor: u64 = std.u64.MAX
+    priv ventana_hasta: u64 = 0
+}
+
+priv fn muestras(ms: u64) -> u64 { ms * 16 }
+
+/// El flujo se acaba de crear: su primer bloque se coloca donde toque, sin esperar a la ventana.
+pub fn Alineacion.reiniciar(mut a: Alineacion) { a.nueva = true }
+
+/// Llegan `n` muestras a los `ahora_ms` de empezar la grabación.
+pub fn Alineacion.llegan(mut a: Alineacion, ahora_ms: u64, n: u64) -> Ajuste {
+    let toca = muestras(ahora_ms)
+    let hay = a.escritas + n
+    let r = Ajuste {}
+    if hay > toca {
+        if hay - toca > muestras(SOBRA_MS) || a.nueva { r.descartar = std.num.min<u64>(n, hay - toca) }
+        a.menor = 0
+    } else {
+        let falta = toca - hay
+        if a.nueva || falta > muestras(HUECO_MS) { r.silencio = falta } else {
+            a.menor = std.num.min<u64>(a.menor, falta)
+            if ahora_ms >= a.ventana_hasta && a.menor > muestras(FALTA_MS) { r.silencio = a.menor }
+        }
+    }
+    if a.nueva || r.silencio > 0 || r.descartar > 0 || ahora_ms >= a.ventana_hasta {
+        a.nueva = false
+        a.menor = std.u64.MAX
+        a.ventana_hasta = ahora_ms + VENTANA_MS
+    }
+    a.escritas = hay + r.silencio - r.descartar
+    r
+}
+
+/// Sin bloques que lo digan: el silencio que hay que escribir a los `ahora_ms`.
+pub fn Alineacion.faltan(mut a: Alineacion, ahora_ms: u64) -> u64 {
+    let toca = muestras(ahora_ms)
+    if toca <= a.escritas + muestras(HUECO_MS) { return 0 }
+    a.completar(ahora_ms)
+}
+
+/// Al cerrar: el silencio que iguala la pista a `ahora_ms`.
+pub fn Alineacion.completar(mut a: Alineacion, ahora_ms: u64) -> u64 {
+    let toca = muestras(ahora_ms)
+    if toca <= a.escritas { return 0 }
+    let n = toca - a.escritas
+    a.escritas = toca
+    a.nueva = true
+    n
+}
