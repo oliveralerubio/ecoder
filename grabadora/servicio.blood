@@ -269,6 +269,10 @@ priv fn Servicio.llega_sonido(mut s: Servicio) needs { std.sys.Host, Linux } {
     for k in 0..2 { s.guardar_audio(t, k) }
     if s.pulso.instantanea(s.config.apps) is .Some(i) {
         s.hacer(t, s.maquina.sonido_cambio(t, i))
+        // La pregunta por una llamada que terminó se retira: contestarla grabaría la siguiente.
+        for k in 0..s.hijos.len_linear() {
+            if !s.hijos[k].avisado && s.hijos[k].asunto is .Pregunta(clave) && !s.maquina.sigue(clave) { s.retirar(k, t) }
+        }
         s.reabrir_desde = [0, 0]
     }
     s.elegir_pistas(t)

@@ -156,6 +156,19 @@ test "si el modelo cambia el orden de dos reuniones cada una sigue en su nota, y
     }
 }
 
+test "una de dos partes movida a mano sigue en su nota al rehacer" {
+    provide { Prueba } {
+        preparar()?
+        let dos: Vec<Recap> = [recap("acme", 0.9, "Barcos", [], []), recap("beta", 0.9, "Faros", [], [Intervalo { desde: "10:00", hasta: "12:10" }])]
+        contesta(0, dos)?
+        let _ = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?
+        let mia = asignar(reunion(), 1, "otra", transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].ruta.clone()
+        contesta(0, dos)?
+        let luego = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas
+        assert luego[1].ruta == mia && luego[1].trabajo == "otra"
+    }
+}
+
 test "dos reuniones en una grabación salen en dos notas que no se nombran" {
     provide { Prueba } {
         preparar()?

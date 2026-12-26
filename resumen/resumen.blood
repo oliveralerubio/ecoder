@@ -175,6 +175,14 @@ priv fn emparejar(mut partes: Vec<Parte>, previas: Vec<Parte>) {
             break
         }
     }
+    // De dos partes, emparejada una, la otra solo puede ser la que queda aunque su trabajo se cambiara a mano.
+    let sueltas: Vec<u64> = [i for i in 0..partes.len() if partes[i].nota.is_empty()]
+    let libres: Vec<u64> = [j for j in 0..previas.len() if !usadas[j]]
+    if partes.len() == 2 && sueltas.len() == 1 && libres.len() == 1 {
+        partes[sueltas[0]].nota = previas[libres[0]].nota.clone()
+        partes[sueltas[0]].trabajo = previas[libres[0]].trabajo.clone()
+        partes[sueltas[0]].a_mano = previas[libres[0]].a_mano
+    }
 }
 
 /// Resume una reunión transcrita y escribe su nota, o sus dos notas si la grabación mezclaba dos reuniones.
