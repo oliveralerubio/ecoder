@@ -21,12 +21,12 @@ priv fn mayor_desvio(ppm: i64, minutos: u64, retraso_ms: u64) -> (u64, u64) {
     (mayor, correcciones)
 }
 
-test "tras una hora con relojes distintos el desvío no pasa de 50 ms" {
+test "tras una hora con relojes distintos el desvío no pasa de 25 ms" {
     for ppm in [0i64 - 200, 0 - 50, 0, 50, 200] {
         let (d, n) = mayor_desvio(ppm, 60, 20)
-        assert d <= 50 * 16 + 400
+        assert d <= 25 * 16 + 400
         // Corregir es raro: no puede cortar el audio a cada rato.
-        assert n < 40
+        assert n < 60
     }
 }
 

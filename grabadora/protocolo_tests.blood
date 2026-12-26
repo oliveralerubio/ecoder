@@ -1,0 +1,192 @@
+namespace grabadora
+
+/// Un mensaje del servidor con su cabecera.
+priv fn sobre(mut b: std.bytes.Bytes, canal: u32, cuerpo: [u8]) {
+    b.push_u32_be(cuerpo.len().to_u32())
+    b.push_u32_be(canal)
+    for _ in 0..3 { b.push_u32_be(0) }
+    b.push_bytes(cuerpo)
+}
+
+priv fn respuesta(marca: u32) -> std.bytes.Bytes {
+    let c = std.bytes.Bytes.new()
+    poner_u32(mut c, C_RESPUESTA)
+    poner_u32(mut c, marca)
+    c
+}
+
+priv fn poner_forma(mut c: std.bytes.Bytes) {
+    c.push_byte('a')
+    c.push_bytes([3, 1, 0, 0, 0x3e, 0x80])
+    c.push_bytes(['m', 1, 0])
+}
+
+priv fn poner_volumen(mut c: std.bytes.Bytes) { c.push_bytes(['v', 1, 0, 1, 0, 0]) }
+priv fn poner_tiempo(mut c: std.bytes.Bytes) { c.push_bytes(['U', 0, 0, 0, 0, 0, 0, 0, 0]) }
+priv fn poner_formato(mut c: std.bytes.Bytes) {
+    c.push_bytes(['f', 'B', 1])
+    poner_propiedades(mut c, [])
+}
+
+priv fn poner_fuente(mut c: std.bytes.Bytes, indice: u32, nombre: str, salida: str, puertos: u32) {
+    poner_u32(mut c, indice)
+    poner_texto(mut c, nombre)
+    poner_texto(mut c, "descripción")
+    poner_forma(mut c)
+    poner_u32(mut c, 1)
+    poner_volumen(mut c)
+    poner_si(mut c, false)
+    poner_u32(mut c, indice)
+    if salida.is_empty() { c.push_byte('N') } else { poner_texto(mut c, salida) }
+    poner_tiempo(mut c)
+    poner_texto(mut c, "PipeWire")
+    poner_u32(mut c, 0)
+    poner_propiedades(mut c, [("a", "b")])
+    poner_tiempo(mut c)
+    c.push_bytes(['V', 0, 1, 0, 0])
+    for _ in 0..3 { poner_u32(mut c, 0) }
+    poner_u32(mut c, puertos)
+    for _ in 0..puertos {
+        poner_texto(mut c, "puerto")
+        poner_texto(mut c, "Puerto")
+        poner_u32(mut c, 1)
+        poner_u32(mut c, 2)
+        c.push_byte('N')
+        poner_u32(mut c, 0)
+    }
+    c.push_byte('N')
+    poner_u8(mut c, 1)
+    poner_formato(mut c)
+}
+
+priv fn poner_flujo(mut c: std.bytes.Bytes, graba: bool, dispositivo: u32, binario: str, pausado: bool) {
+    poner_u32(mut c, 90)
+    poner_texto(mut c, "flujo")
+    poner_u32(mut c, NADA)
+    poner_u32(mut c, 5)
+    poner_u32(mut c, dispositivo)
+    poner_forma(mut c)
+    if !graba { poner_volumen(mut c) }
+    poner_tiempo(mut c)
+    poner_tiempo(mut c)
+    poner_texto(mut c, "x")
+    poner_texto(mut c, "PipeWire")
+    if !graba { poner_si(mut c, false) }
+    poner_propiedades(mut c, [("application.name", binario.clone()), ("application.process.binary", binario.clone())])
+    poner_si(mut c, pausado)
+    if graba {
+        poner_volumen(mut c)
+        poner_si(mut c, false)
+    }
+    poner_si(mut c, true)
+    poner_si(mut c, true)
+    poner_formato(mut c)
+}
+
+/// Lo que contesta un servidor al conectarse.
+priv fn saludo() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    let c = respuesta(1)
+    poner_u32(mut c, VERSION)
+    sobre(mut b, NADA, c)
+    c = respuesta(2)
+    poner_u32(mut c, 7)
+    sobre(mut b, NADA, c)
+    sobre(mut b, NADA, respuesta(3))
+    b
+}
+
+/// Lo que contesta a la primera consulta.
+priv fn consulta() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    let c = respuesta(4)
+    for x in ["servidor", "15", "yo", "aqui"] { poner_texto(mut c, x) }
+    c.push_bytes(['a', 3, 1, 0, 0, 0x3e, 0x80])
+    poner_texto(mut c, "alta")
+    poner_texto(mut c, "mic")
+    poner_u32(mut c, 1)
+    sobre(mut b, NADA, c)
+    c = respuesta(5)
+    poner_fuente(mut c, 40, "mic", "", 2)
+    poner_fuente(mut c, 41, "alta.monitor", "alta", 0)
+    sobre(mut b, NADA, c)
+    c = respuesta(6)
+    poner_flujo(mut c, true, 40, "chromium", false)
+    poner_flujo(mut c, true, 41, "chromium", false)
+    poner_flujo(mut c, true, 40, "otra", false)
+    sobre(mut b, NADA, c)
+    c = respuesta(7)
+    poner_flujo(mut c, false, 41, "chromium", false)
+    poner_flujo(mut c, false, 41, "firefox", true)
+    sobre(mut b, NADA, c)
+    b
+}
+
+/// Da los bytes a trozos, como llegan por un socket.
+priv fn escuchar_trozos(mut p: Pulso, d: [u8], semilla: u64) fails { MalMensaje } {
+    let i: u64 = 0
+    let x = semilla + 1
+    while i < d.len() {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let n = std.num.min<u64>(d.len() - i, x % 300 + 1)
+        p.recibir(d[i..i + n])?
+        i += n
+    }
+}
+
+priv fn conversar_con(mut p: Pulso, a: [u8], b: [u8], semilla: u64) fails { MalMensaje } {
+    escuchar_trozos(mut p, a, semilla)?
+    p.consultar()
+    escuchar_trozos(mut p, b, semilla)?
+}
+
+test "del saludo a la instantánea, con los mensajes partidos" (seed: u64) {
+    let p = Pulso.nuevo()
+    conversar_con(mut p, saludo(), consulta(), seed)?
+    let i = p.instantanea(["chrom", "firefox"])
+    // Ni el monitor que graba Chromium es un micrófono, ni Firefox suena si está en pausa.
+    assert i == .Some(Instantanea {
+        mic: "mic", salida: "alta.monitor"
+        apps: [AppSonido { clave: "chrom", nombre: "chromium", mics: ["mic"], salidas: ["alta.monitor"] }]
+    })
+    assert p.instantanea([]) is .None
+}
+
+test "el audio va a su pista y una pista cerrada antes de tiempo se borra" {
+    let p = Pulso.nuevo()
+    conversar_con(mut p, saludo(), consulta(), 1)?
+    p.abrir(MIC, "mic")
+    p.abrir(SISTEMA, "alta.monitor")
+    p.cerrar(SISTEMA)
+    p.salida.clear()
+    let b = std.bytes.Bytes.new()
+    for (marca, canal) in [(8u32, 3u32), (9, 4)] {
+        let c = respuesta(marca)
+        poner_u32(mut c, canal)
+        sobre(mut b, NADA, c)
+    }
+    sobre(mut b, 3, [1, 2, 3, 4])
+    sobre(mut b, 4, [5, 6])
+    p.recibir(b)?
+    assert p.pcm[MIC].view_of() == [1, 2, 3, 4] && p.pcm[SISTEMA].is_empty()
+    assert !p.cerrada(MIC) && p.cerrada(SISTEMA) && !p.salida.is_empty()
+}
+
+test "un servidor que manda basura da un error, nunca un fallo" (seed: u64) {
+    let hola = saludo()
+    let bien = consulta()
+    let x = seed * 7919 + 1
+    let fallos: u64 = 0
+    for _ in 0..300 {
+        let d = std.bytes.of_str("")
+        d.push_bytes(bien)
+        for _ in 0..3 {
+            x = (x * 1103515245 + 12345) % 2147483648
+            let en = x % d.len()
+            d[en] = (x >> 16).to_u8()
+        }
+        let p = Pulso.nuevo()
+        if (try conversar_con(mut p, hola, d, x)) is .Err(_) { fallos += 1 }
+    }
+    assert fallos > 0
+}

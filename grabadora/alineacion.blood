@@ -2,9 +2,10 @@ namespace grabadora
 
 /// Un hueco mayor es una parada de verdad (cambio de dispositivo, servidor atascado) y se rellena en el acto.
 priv const HUECO_MS: u64 = 500
-/// Desvíos que se corrigen. Las dos pistas siguen el mismo reloj, así que entre ellas no pasan de la suma: 80 ms.
-priv const SOBRA_MS: u64 = 30
-priv const FALTA_MS: u64 = 50
+/// Desvíos que se corrigen. Las dos pistas siguen el mismo reloj, así que entre ellas la deriva no pasa de la suma: 40 ms.
+/// A eso se añade lo que un dispositivo tarde más que el otro en entregar; medido, unos 40 ms.
+priv const SOBRA_MS: u64 = 15
+priv const FALTA_MS: u64 = 25
 /// El reloj de cada dispositivo se adelanta o atrasa muy poco a poco; el retraso de los bloques varía
 /// mucho más. El menor retraso de una ventana es el desvío real.
 priv const VENTANA_MS: u64 = 10_000

@@ -121,7 +121,7 @@ priv fn escuchar(rutas: nucleo.Rutas, config: nucleo.Config, motor: str) needs {
         maquina: Maquina.nueva(config.automatica, ajustes.tiempos)
         pistas: Vec.new_linear(), hijos: Vec.new_linear(), clientes: Vec.new_linear(), en_cola: []
         quiere: ["", ""], tiene: ["", ""], reabrir_desde: [0, 0]
-        suspendido: con_suspension_ms() - ahora_ms()
+        suspendido: con_suspension_ms().saturating_sub(ahora_ms())
     }
     recuperar_cortadas(rutas, ajustes.tiempos.minimo_ms)
     let ev: Vec<std.sys.PollEvent> = []
@@ -179,7 +179,7 @@ priv fn Servicio.espera_ns(s: Servicio) -> u64 needs { std.sys.Clock } {
 
 priv fn Servicio.atender_reloj(mut s: Servicio) needs { std.sys.Host, Linux } {
     let t = ahora_ms()
-    let suspendido = con_suspension_ms() - t
+    let suspendido = con_suspension_ms().saturating_sub(t)
     if suspendido > s.suspendido + 2000 { s.hacer(t, s.maquina.cortar(t, .Suspension)) }
     s.suspendido = suspendido
     if s.enchufe.is_empty_linear() && t >= s.reconectar { s.conectar_sonido(t) }
@@ -465,7 +465,8 @@ priv fn Servicio.lanzar(mut s: Servicio, c: std.sys.Command, asunto: Asunto, vid
     }
     let o = std.sys.SpawnOptions {
         stdin: .Null
-        stdout: if motor { .Inherit } else { .Capture }
+        // Lo que abre una nota sigue vivo después: con la salida capturada habría que esperarlo.
+        stdout: if motor { .Inherit } else if asunto == .Suelto { .Null } else { .Capture }
         stderr: if motor { .Inherit } else { .Null }
         own_group: true, reset_sigpipe: true
     }
@@ -512,6 +513,8 @@ priv fn Servicio.matar(mut s: Servicio, i: u64) needs { std.sys.Host } {
 priv fn Servicio.termina_hijo(mut s: Servicio, fd: u64) needs { std.sys.Host, Linux } {
     let k = s.hijos.len_linear()
     for i in 0..s.hijos.len_linear() { if numero(s.hijos[i].pidfd) == fd { k = i } }
+    // Un descriptor recién reutilizado puede traer el aviso de otro: solo se cierra lo que terminó.
+    if k == s.hijos.len_linear() || (s.hijos[k].proceso.try_wait() ?? .None) is .None { return }
     let (p, asunto) = s.sacar(k) catch { _ => return }
     let r = p.close() catch { e => {
         anotar_fallo(texto_io(e))

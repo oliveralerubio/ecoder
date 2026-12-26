@@ -28,7 +28,7 @@ priv fn recuperar_cortadas(r: nucleo.Rutas, minimo_ms: u64) needs { std.sys.Fs, 
                 continue
             }
             n.duracion_ms = muestras / 16
-            n.fin_ms = n.inicio_ms + n.duracion_ms
+            n.fin_ms = n.inicio_ms.saturating_add(n.duracion_ms)
             n.estado = "grabada"
         } catch {
             audio.ErrorAudio { causa } => fallida(mut n, "recuperar", causa)
@@ -50,7 +50,7 @@ priv fn borrar_audio_viejo(r: nucleo.Rutas, dias: u64, ahora_ms: u64) needs { st
     if dias == 0 { return }
     let todas = nucleo.listar(r) catch { _ => return }
     for m in todas {
-        if m.estado != "resumida" || m.inicio_ms + dias.saturating_mul(86_400_000) > ahora_ms { continue }
+        if m.estado != "resumida" || m.inicio_ms.saturating_add(dias.saturating_mul(86_400_000)) > ahora_ms { continue }
         for pista in ["mic", "sistema"] {
             let ruta = r.pista(m.id, pista)
             if std.sys.Fs.exists(ruta) ?? false {
