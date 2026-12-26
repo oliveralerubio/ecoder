@@ -1,0 +1,5 @@
+/// Quién dijo cada cosa: eco, reparto de palabras y voces conocidas. Sin modelos: las huellas llegan hechas.
+Package {
+    name: "personas"
+    deps: [Dep { name: "nucleo", source: .Workspace }]
+}

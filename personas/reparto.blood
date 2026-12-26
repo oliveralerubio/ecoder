@@ -1,0 +1,121 @@
+namespace personas
+
+/// Más lejos que esto de cualquier turno, una palabra no es de nadie.
+priv const CERCA_MS: u64 = 500
+/// Un silencio así empieza otro tramo, para que quepa en su sitio lo que otro dijo en medio.
+priv const PAUSA_TRAMO_MS: u64 = 1_500
+
+priv const LIMPIO_MIN_MS: u64 = 1_500
+priv const LIMPIO_TOTAL_MIN_MS: u64 = 8_000
+priv const LIMPIO_TOTAL_MAX_MS: u64 = 60_000
+
+/// El hablante de cada palabra, en el mismo orden: quien hablaba en su punto medio o, si no hablaba nadie,
+/// el turno más cercano a menos de 500 ms. Si hablan dos, quien ya venía hablando. 0 es nadie.
+pub fn asignar(palabras: Vec<nucleo.Palabra>, turnos: Vec<nucleo.Turno>) -> Vec<u32> {
+    let salida: Vec<u32> = []
+    for p in palabras {
+        let medio = p.inicio_ms + (std.num.max(p.fin_ms, p.inicio_ms) - p.inicio_ms) / 2
+        let elegido: u32 = 0
+        let distancia = CERCA_MS
+        let desde: u64 = 0
+        for t in turnos {
+            if t.fin_ms <= t.inicio_ms { continue }
+            let d = if medio < t.inicio_ms { t.inicio_ms - medio } else if medio >= t.fin_ms { medio - t.fin_ms + 1 } else { 0 }
+            if d >= CERCA_MS || d > distancia { continue }
+            let mejor = elegido == 0 || d < distancia
+            if mejor || t.inicio_ms < desde {
+                elegido = t.hablante
+                distancia = d
+                desde = t.inicio_ms
+            }
+        }
+        salida.push(elegido)
+    }
+    salida
+}
+
+/// Las palabras de una pista y, en el mismo orden, el `id` de la persona que dijo cada una.
+pub struct Reparto {
+    pub palabras: Vec<nucleo.Palabra>
+    pub personas: Vec<str>
+}
+
+/// Junta las palabras seguidas de cada persona y ordena por tiempo los tramos de todas las pistas.
+/// Una palabra sin persona en `personas` queda con el id vacío.
+pub fn tramos(pistas: Vec<Reparto>) -> Vec<nucleo.Tramo> {
+    let salida: Vec<nucleo.Tramo> = []
+    for pista in pistas {
+        let abierto = false
+        for i in 0..pista.palabras.len() {
+            let p = pista.palabras[i]
+            let quien = pista.personas.get_cloned(i) ?? ""
+            let ultimo = salida.len()
+            if abierto {
+                let t = salida[ultimo - 1]
+                if t.persona != quien || p.inicio_ms >= t.fin_ms + PAUSA_TRAMO_MS { abierto = false }
+            }
+            if !abierto {
+                salida.push(nucleo.Tramo { persona: quien, inicio_ms: p.inicio_ms, fin_ms: p.fin_ms, texto: "", palabras: [] })
+                abierto = true
+                ultimo += 1
+            }
+            let texto = p.texto.trim()
+            if !texto.is_empty() && !salida[ultimo - 1].texto.is_empty() { salida[ultimo - 1].texto.push(" ") }
+            salida[ultimo - 1].texto.push(texto)
+            salida[ultimo - 1].fin_ms = std.num.max(salida[ultimo - 1].fin_ms, p.fin_ms)
+            salida[ultimo - 1].palabras.push(p.clone())
+        }
+    }
+    salida.sort_by { a, b => a.inicio_ms.cmp(b.inicio_ms) }
+    salida
+}
+
+/// Los trozos con los que hacer la huella de cada hablante: sin nadie encima, de 1,5 s o más, primero los
+/// largos y hasta 60 s. Quien no llega a 8 s no aparece: no se le hace huella.
+pub fn limpios(turnos: Vec<nucleo.Turno>) -> Vec<nucleo.Turno> {
+    let marcas: Vec<u64> = []
+    let hablantes: Vec<u32> = []
+    for t in turnos {
+        if t.fin_ms <= t.inicio_ms { continue }
+        marcas.push(t.inicio_ms)
+        marcas.push(t.fin_ms)
+        if !hablantes.contains(t.hablante) { hablantes.push(t.hablante) }
+    }
+    marcas.sort()
+    let solos: Vec<nucleo.Turno> = []
+    for i in 1..marcas.len() {
+        let a = marcas[i - 1]
+        let b = marcas[i]
+        if a == b { continue }
+        let quien: u32 = 0
+        let varios = false
+        for t in turnos {
+            if t.inicio_ms <= a && t.fin_ms >= b {
+                if quien != 0 && t.hablante != quien { varios = true }
+                quien = t.hablante
+            }
+        }
+        if quien == 0 || varios { continue }
+        let n = solos.len()
+        if n > 0 && solos[n - 1].hablante == quien && solos[n - 1].fin_ms == a { solos[n - 1].fin_ms = b }
+        else { solos.push(nucleo.Turno { hablante: quien, inicio_ms: a, fin_ms: b }) }
+    }
+    solos.retain { t => t.fin_ms - t.inicio_ms >= LIMPIO_MIN_MS }
+    solos.sort_by { a, b => (b.fin_ms - b.inicio_ms).cmp(a.fin_ms - a.inicio_ms) }
+    hablantes.sort()
+    let salida: Vec<nucleo.Turno> = []
+    for h in hablantes {
+        let suyos: Vec<nucleo.Turno> = []
+        let total: u64 = 0
+        for t in solos {
+            if t.hablante != h || total >= LIMPIO_TOTAL_MAX_MS { continue }
+            let dura = std.num.min(t.fin_ms - t.inicio_ms, LIMPIO_TOTAL_MAX_MS - total)
+            suyos.push(nucleo.Turno { hablante: h, inicio_ms: t.inicio_ms, fin_ms: t.inicio_ms + dura })
+            total += dura
+        }
+        if total < LIMPIO_TOTAL_MIN_MS { continue }
+        suyos.sort_by { a, b => a.inicio_ms.cmp(b.inicio_ms) }
+        for t in suyos { salida.push(t) }
+    }
+    salida
+}

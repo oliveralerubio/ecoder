@@ -1,0 +1,179 @@
+namespace nube
+
+pub enum Cuerpo {
+    Json { texto: str }
+    /// `multipart/form-data`: campos de texto y un archivo FLAC en el campo `file`.
+    Formulario { campos: Vec<(str, str)>, archivo: str }
+}
+
+/// Un POST. Las cabeceras llevan la clave: no se escriben en ningún registro.
+pub struct Peticion {
+    pub url: str
+    pub cabeceras: Vec<str>
+    pub cuerpo: Cuerpo
+    pub limite_s: u64
+    /// Bytes de respuesta que se aceptan.
+    pub maximo: u64 = 32_000_000
+}
+
+pub struct Respuesta {
+    pub estado: u64
+    pub cuerpo: str
+    /// De la cabecera `Retry-After`; 0 si no vino.
+    pub esperar_ms: u64 = 0
+}
+
+/// Hace la petición y devuelve la respuesta sea cual sea su código. Solo falla si no hubo respuesta entera.
+pub shareable service Http {
+    fn enviar(p: Peticion) -> Respuesta fails { nucleo.ErrorMotor };
+}
+
+priv fn temporal(causa: str) -> nucleo.ErrorMotor { .Temporal { causa: causa.clone(), esperar_ms: 0 } }
+priv fn permanente(causa: str) -> nucleo.ErrorMotor { .Permanente { causa: causa.clone() } }
+
+/// Entre comillas para un archivo de configuración de curl.
+priv fn citar(s: str) -> str {
+    let salida = std.bytes.Bytes.with_capacity(s.len() + 16)
+    salida.push_byte('"')
+    for i in 0..s.len() {
+        match s.byte(i) {
+            '"' => salida.push_str("\\\"")
+            '\\' => salida.push_str("\\\\")
+            '\n' => salida.push_str("\\n")
+            '\r' => salida.push_str("\\r")
+            '\t' => salida.push_str("\\t")
+            b => salida.push_byte(b)
+        }
+    }
+    salida.push_byte('"')
+    salida.to_str() ?? "\"\""
+}
+
+/// `http://` solo vale para este equipo. Mira el servidor exacto: `127.0.0.1.otro.com` no lo es.
+priv fn es_local(url: str) -> bool {
+    if !url.starts_with("http://") { return false }
+    let fin: u64 = 7
+    while fin < url.len() && url.byte(fin) != '/' && url.byte(fin) != '?' && url.byte(fin) != '#' { fin += 1 }
+    let servidor = url[7..fin]
+    let nombre = servidor[0..(servidor.find(":") ?? servidor.len())]
+    !servidor.contains("@") && (nombre == "127.0.0.1" || nombre == "localhost")
+}
+
+priv fn configuracion(p: Peticion) -> str {
+    let c = "silent\ngloboff\nrequest = \"POST\"\nconnect-timeout = 20\n"
+    c.push("url = ${citar(p.url)}\n")
+    c.push(if es_local(p.url) { "proto = \"=http\"\nnoproxy = \"*\"\n" } else { "proto = \"=https\"\n" })
+    c.push("max-time = ${p.limite_s}\nmax-filesize = ${p.maximo}\n")
+    // Sin `location`: no sigue redirecciones, así la clave nunca llega a otro servidor.
+    c.push("write-out = \"\\n%{http_code} %header{retry-after}\"\n")
+    c.push("header = \"Expect:\"\n")
+    for h in p.cabeceras { c.push("header = ${citar(h)}\n") }
+    match p.cuerpo {
+        .Json(texto) => {
+            c.push("header = \"Content-Type: application/json\"\n")
+            c.push("data-raw = ${citar(texto)}\n")
+        }
+        .Formulario { campos, archivo } => {
+            for (nombre, valor) in campos { c.push("form-string = ${citar("$nombre=$valor")}\n") }
+            c.push("form = ${citar("file=@${citar(archivo)};filename=audio.flac;type=audio/flac")}\n")
+        }
+    }
+    c
+}
+
+/// Qué pasó, según el código de salida de curl. Su mensaje no se copia: no hace falta y podría llevar datos.
+priv fn error_de_curl(codigo: u8) -> nucleo.ErrorMotor {
+    match codigo {
+        1 | 3 => permanente("la dirección del proveedor no es válida")
+        2 => permanente("curl no entiende la petición")
+        26 => temporal("no se pudo leer el audio que se iba a enviar")
+        5 | 6 => temporal("no se encuentra el servidor")
+        7 => temporal("no se pudo conectar con el servidor")
+        28 => temporal("el servidor tardó demasiado")
+        35 | 60 => temporal("la conexión segura falló")
+        18 | 52 | 55 | 56 | 92 => temporal("la conexión se cortó")
+        63 => permanente("la respuesta es demasiado grande")
+        _ => temporal("curl salió con el código $codigo")
+    }
+}
+
+/// `curl` como proceso. La petición entera va por su entrada estándar: en sus argumentos no hay nada.
+pub layer Http.Curl: Http needs { std.sys.Process } {
+    fn enviar(p: Peticion) -> Respuesta fails { nucleo.ErrorMotor } {
+        if !p.url.starts_with("https://") && !es_local(p.url) { fail permanente("la dirección del proveedor debe empezar por https://") }
+        let orden = std.sys.command("curl")
+        // `-q`: sin el ~/.curlrc de cada uno.
+        std.sys.arg(mut orden, "-q")
+        std.sys.arg(mut orden, "--config")
+        std.sys.arg(mut orden, "-")
+        std.sys.timeout(mut orden, (p.limite_s + 10) * 1_000_000_000)
+        let opciones = std.sys.SpawnOptions.piped()
+        opciones.stderr = .Null
+        let hijo = try { std.sys.spawn_io(orden, opciones)? } catch { _ => fail permanente("no se pudo ejecutar curl: ¿está instalado?") }
+        let salida = std.bytes.Bytes.new()
+        let leido = try leer_todo(mut hijo, configuracion(p), p.maximo + 1_000, mut salida)
+        if leido is .Err(e) {
+            std.sys.IoChild.abort(move hijo)
+            fail e.clone()
+        }
+        let fin = try { std.sys.IoChild.close_exit(move hijo)? } catch { _ => fail temporal("curl no terminó bien") }
+        match fin {
+            .Code(codigo) => if codigo != 0 { fail error_de_curl(codigo) }
+            _ => fail temporal("curl se interrumpió")
+        }
+        separar(salida)?
+    }
+}
+
+priv fn leer_todo(mut hijo: std.sys.IoChild, entrada: str, maximo: u64, mut salida: std.bytes.Bytes) needs { std.sys.Process } fails { nucleo.ErrorMotor } {
+    if (try std.sys.IoChild.write_all(mut hijo, entrada)) is .Err(e) {
+        // Si curl terminó antes de leerlo todo, su código de salida dirá por qué.
+        if e.kind != .BrokenPipe { fail temporal("no se pudo hablar con curl") }
+    }
+    std.sys.IoChild.close_stdin(mut hijo)
+    loop {
+        let n = try { std.sys.IoChild.read_stdout_some(mut hijo, mut salida)? } catch { _ => fail temporal("el servidor tardó demasiado") }
+        if n == 0 { return }
+        if salida.len() > maximo { fail error_de_curl(63) }
+    }
+}
+
+/// Separa el cuerpo de la última línea, que escribe `write-out`: código y Retry-After.
+priv fn separar(salida: std.bytes.Bytes) -> Respuesta fails { nucleo.ErrorMotor } {
+    let texto = std.text.from_utf8_lossy(salida)
+    let corte = try { texto.rfind("\n")? } catch { NotFound { .. } => fail temporal("curl no dio respuesta") }
+    let partes = texto[corte + 1..].clone().split(" ")
+    let estado = std.num.parse_u64(partes[0]) ?? 0
+    if estado == 0 { fail temporal("curl no dio respuesta") }
+    // Retry-After también puede ser una fecha: entonces vale la espera normal.
+    let segundos = if partes.len() > 1 { std.num.parse_u64(partes[1]) ?? 0 } else { 0 }
+    Respuesta { estado: estado, cuerpo: texto[0..corte].clone(), esperar_ms: std.num.min(segundos, 86_400) * 1_000 }
+}
+
+/// Devuelve el cuerpo si salió bien. Si no, el fallo con el mensaje del servicio y sin la clave.
+priv fn aceptar(r: Respuesta, a: Acceso) -> str fails { nucleo.ErrorMotor } {
+    if r.estado >= 200 && r.estado < 300 { return r.cuerpo.clone() }
+    if r.estado >= 300 && r.estado < 400 { fail permanente("${a.nombre}: el servidor redirige a otra dirección; revisa la url") }
+    let mensaje = mensaje_de(r.cuerpo)
+    // Hay servicios que repiten la clave en el error.
+    if !a.clave.is_empty() { mensaje = mensaje.replace(a.clave, "***") }
+    if mensaje.len() > 300 { mensaje = "${mensaje[0..mensaje.floor_char_boundary(300)]}…" }
+    let causa = "${a.nombre} respondió ${r.estado}: $mensaje"
+    if r.estado == 429 || r.estado >= 500 { fail .Temporal { causa: causa, esperar_ms: r.esperar_ms } }
+    fail permanente(causa)
+}
+
+/// `{"error":{"message":…}}`, `{"error":"…"}` o `{"message":"…"}`; si no, el texto tal cual.
+priv fn mensaje_de(cuerpo: str) -> str {
+    let leido = try std.json.Doc.parse(cuerpo)
+    if leido is .Ok(doc) {
+        let raiz = doc.root()
+        if raiz.get("error") is .Some(e) {
+            if e.as_str() is .Some(s) { return s }
+            if e.get("message") is .Some(m) { return m.as_str() ?? "sin mensaje" }
+        }
+        if raiz.get("message") is .Some(m) { return m.as_str() ?? "sin mensaje" }
+    }
+    let t = cuerpo.trim()
+    if t.is_empty() { "sin mensaje" } else { t }
+}

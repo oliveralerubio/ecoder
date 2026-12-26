@@ -1,0 +1,215 @@
+namespace personas
+
+@derive(Show)
+pub struct ErrorVoces { causa: str }
+
+priv fn mal(causa: str) -> ErrorVoces { ErrorVoces { causa: causa.clone() } }
+priv fn io(e: std.sys.IoError) -> ErrorVoces { mal("${e.path}: ${std.sys.IoKind.message(e.kind)}") }
+
+/// Lee y escribe solo para el usuario.
+priv const PRIVADO: u32 = 384
+
+/// Sin archivo no hay voces. Un archivo dañado es un error: nunca se pisa con uno vacío.
+pub fn cargar(r: nucleo.Rutas) -> nucleo.Voces needs { std.sys.Fs } fails { ErrorVoces } {
+    let ruta = r.voces()
+    let hay = try { std.sys.Fs.exists(ruta)? } catch { e => fail io(e) }
+    if !hay { return nucleo.Voces { voces: [] } }
+    let texto = try { nucleo.leer(ruta)? } catch { e => fail mal(e.causa) }
+    try { std.json.decode<nucleo.Voces>(texto)? } catch { _ => fail mal("$ruta está dañado") }
+}
+
+/// Solo con el candado puesto: el temporal tiene nombre fijo para que un corte no deje huellas sueltas.
+priv fn guardar(r: nucleo.Rutas, v: nucleo.Voces) needs { std.sys.Fs } fails { ErrorVoces } {
+    let ruta = r.voces()
+    let nuevo = "$ruta.nuevo"
+    try {
+        std.sys.Fs.remove_tree(nuevo)?
+        escribir(nuevo, std.json.encode(v))?
+        std.sys.Fs.rename(nuevo, ruta)?
+    } catch { e => fail io(e) }
+}
+
+priv fn escribir(ruta: str, texto: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(ruta), .CreateNew, PRIVADO)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, texto)?
+    std.sys.Fs.sync(fd, .Ordered)?
+}
+
+/// Lee `voces.json`, aplica `cambio` y lo guarda, sin que otro proceso escriba en medio.
+pub fn modificar<T>(r: nucleo.Rutas, cambio: (mut nucleo.Voces) -> T from { cambio } fails E) -> T needs { std.sys.Fs } fails { ErrorVoces, E } {
+    try { nucleo.carpeta_privada(std.path.parent(r.voces()) ?? r.datos)? } catch { e => fail mal(e.causa) }
+    let candado = try { std.sys.Fs.lock_path(r.voces())? } catch { e => fail io(e) }
+    defer std.sys.Fs.Lock.release(move candado)
+    let v = cargar(r)?
+    let salida = cambio(mut v)?
+    guardar(r, v)?
+    salida
+}
+
+priv fn posicion(v: nucleo.Voces, id: str) -> u64 fails { ErrorVoces } {
+    for i in 0..v.voces.len() { if v.voces[i].id == id { return i } }
+    fail mal("no hay ninguna voz $id")
+}
+
+priv fn nombre_limpio(nombre: str) -> str fails { ErrorVoces } {
+    let n = nombre.trim()
+    if n.is_empty() || n.len() > 100 { fail mal("el nombre debe tener entre 1 y 100 letras") }
+    for i in 0..n.len() { if n.byte(i) < 32 { fail mal("el nombre no puede tener saltos de línea") } }
+    n
+}
+
+/// Aplica `cambio` a la transcripción de cada reunión y guarda las que cambian. Devuelve sus ids.
+/// Una transcripción dañada no impide corregir las demás.
+priv fn corregir(r: nucleo.Rutas, cambio: (mut nucleo.Transcripcion) -> bool) -> Vec<str> needs { std.sys.Fs } fails { ErrorVoces } {
+    let salida: Vec<str> = []
+    let reuniones = try { nucleo.listar(r)? } catch { e => fail mal(e.causa) }
+    for m in reuniones {
+        let leida = try nucleo.Transcripcion.leer(r, m.id)
+        if leida is .Ok(original) {
+            let t = original.clone()
+            if !cambio(mut t) { continue }
+            try { t.guardar(r, m.id)? } catch { e => fail mal(e.causa) }
+            salida.push(m.id.clone())
+        }
+    }
+    salida
+}
+
+/// Pone nombre a una voz y lo corrige donde ya salió. Devuelve las reuniones corregidas.
+pub fn nombrar(r: nucleo.Rutas, id: str, nombre: str) -> Vec<str> needs { std.sys.Fs } fails { ErrorVoces } {
+    let n = nombre_limpio(nombre)?
+    modificar(r) { mut v =>
+        let i = posicion(v, id)?
+        v.voces[i].nombre = n.clone()
+        corregir(r) { mut t =>
+            let toca = false
+            for p in mut t.personas {
+                if p.voz != id || (p.nombre == n && !p.dudosa) { continue }
+                p.nombre = n.clone()
+                p.dudosa = false
+                toca = true
+            }
+            toca
+        }?
+    }?
+}
+
+/// Junta `otra` en `id`: son la misma persona. `otra` desaparece y sus reuniones pasan a `id`.
+/// Devuelve las reuniones corregidas.
+pub fn unir(r: nucleo.Rutas, id: str, otra: str) -> Vec<str> needs { std.sys.Fs } fails { ErrorVoces } {
+    if id == otra { fail mal("son la misma voz") }
+    modificar(r) { mut v =>
+        let i = posicion(v, id)?
+        let j = posicion(v, otra)?
+        if v.voces[i].modelo != v.voces[j].modelo {
+            fail mal("esas voces se hicieron con modelos distintos: pon el mismo nombre a las dos")
+        }
+        if v.voces[i].nombre.is_empty() { v.voces[i].nombre = v.voces[j].nombre.clone() }
+        let nombre = v.voces[i].nombre.clone()
+        for h in v.voces[j].huellas.clone() { if v.voces[i].huellas.len() < HUELLAS_MAX { v.voces[i].huellas.push(h.clone()) } }
+        v.voces.retain { x => x.id != otra }
+        corregir(r) { mut t => unir_en(mut t, id, otra, nombre) }?
+    }?
+}
+
+priv fn unir_en(mut t: nucleo.Transcripcion, id: str, otra: str, nombre: str) -> bool {
+    let toca = false
+    let queda: Option<str> = .None
+    let personas: Vec<nucleo.Persona> = []
+    for p in t.personas.clone() {
+        if p.voz != id && p.voz != otra {
+            personas.push(p.clone())
+            continue
+        }
+        if p.voz == otra { toca = true }
+        // Las dos hablaron en la misma pista: eran una sola persona partida en dos.
+        if queda is .Some(q) {
+            for tramo in mut t.tramos { if tramo.persona == p.id { tramo.persona = q.clone() } }
+            toca = true
+            continue
+        }
+        queda = .Some(p.id.clone())
+        let nueva = p.clone()
+        nueva.voz = id.clone()
+        if !nombre.is_empty() && (nueva.nombre != nombre || nueva.dudosa) {
+            nueva.nombre = nombre.clone()
+            nueva.dudosa = false
+            toca = true
+        }
+        personas.push(nueva)
+    }
+    if toca { t.personas = personas }
+    toca
+}
+
+/// Borra las huellas de una voz. El nombre ya escrito en las transcripciones se queda.
+/// Devuelve las reuniones que dejan de apuntar a ella.
+pub fn borrar(r: nucleo.Rutas, id: str) -> Vec<str> needs { std.sys.Fs } fails { ErrorVoces } {
+    // Primero las huellas: que una transcripción no se pueda escribir no debe conservarlas.
+    modificar(r) { mut v =>
+        let _ = posicion(v, id)?
+        v.voces.retain { x => x.id != id }
+    }?
+    corregir(r) { mut t =>
+        let toca = false
+        for p in mut t.personas {
+            if p.voz != id { continue }
+            p.voz = ""
+            toca = true
+        }
+        toca
+    }?
+}
+
+/// Una voz por la que preguntar.
+pub struct Pregunta {
+    pub voz: str
+    /// El nombre que se sospecha («Ana (?)»), o vacío.
+    pub sugerencia: str
+    pub origen: str
+    /// Una frase suya, y dónde está para oírla.
+    pub frase: str
+    pub inicio_ms: u64
+    pub fin_ms: u64
+}
+
+priv const PREGUNTAS_MAX: u64 = 3
+priv const FRASE_LARGA: u64 = 140
+
+/// Por quién preguntar tras una reunión: voces sin nombre, primero quien más habló, 3 como mucho.
+pub fn preguntas(t: nucleo.Transcripcion, voces: nucleo.Voces) -> Vec<Pregunta> {
+    let salida: Vec<Pregunta> = []
+    let habladas: Vec<(u64, u64)> = []
+    for i in 0..t.personas.len() {
+        let p = t.personas[i]
+        let sin_nombre = false
+        for v in voces.voces { if v.id == p.voz && v.nombre.is_empty() { sin_nombre = true } }
+        if !sin_nombre { continue }
+        let total: u64 = 0
+        for x in t.tramos { if x.persona == p.id && x.fin_ms > x.inicio_ms { total += x.fin_ms - x.inicio_ms } }
+        if total > 0 { habladas.push((total, i)) }
+    }
+    habladas.sort_by { a, b => b.0.cmp(a.0) }
+    for h in habladas {
+        if salida.len() >= PREGUNTAS_MAX { break }
+        let p = t.personas[h.1]
+        // La más larga que cabe en un aviso; si ninguna cabe, la más corta.
+        let mejor: Option<u64> = .None
+        for k in 0..t.tramos.len() {
+            if t.tramos[k].persona != p.id || t.tramos[k].texto.is_empty() { continue }
+            let n = t.tramos[k].texto.len()
+            let m = if mejor is .Some(j) { t.tramos[j].texto.len() } else { 0 }
+            if m == 0 || (n <= FRASE_LARGA && (n > m || m > FRASE_LARGA)) || (m > FRASE_LARGA && n < m) { mejor = .Some(k) }
+        }
+        if mejor is .Some(k) {
+            let x = t.tramos[k]
+            let frase = if x.texto.len() <= FRASE_LARGA { x.texto.clone() } else { "${x.texto[0..x.texto.floor_char_boundary(FRASE_LARGA)]}…" }
+            salida.push(Pregunta {
+                voz: p.voz.clone(), sugerencia: if p.dudosa { p.nombre.clone() } else { "" }, origen: p.origen.clone()
+                frase: frase, inicio_ms: x.inicio_ms, fin_ms: x.fin_ms
+            })
+        }
+    }
+    salida
+}

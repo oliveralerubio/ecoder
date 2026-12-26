@@ -1,0 +1,133 @@
+namespace personas
+
+/// Lo que puede tardar el altavoz en llegar al micrófono, más lo que baila el tiempo de cada palabra.
+priv const HOLGURA_MS: u64 = 500
+priv const PAUSA_FRASE_MS: u64 = 700
+priv const FRASE_MAX: u64 = 40
+/// Palabras propias seguidas que bastan para conservarlas dentro de una frase con eco.
+priv const PROPIAS_SEGUIDAS: u64 = 3
+
+/// Una palabra lista para comparar. `origen` es su posición en la pista.
+priv struct Ficha {
+    texto: str
+    inicio_ms: u64
+    fin_ms: u64
+    origen: u64
+}
+
+/// Minúsculas y sin signos. Conserva los acentos: «si» y «sí» no son lo mismo.
+priv fn normal(texto: str) -> str {
+    let salida = ""
+    for c in std.text.lower(texto).chars() {
+        let ascii_fuera = c < 128 && !std.text.is_ascii_alnum(c.to_u8())
+        // ¡ ¿ « » y la puntuación tipográfica (guiones, comillas, puntos suspensivos).
+        if ascii_fuera || c == 0xA1 || c == 0xBF || c == 0xAB || c == 0xBB || (c >= 0x2010 && c <= 0x203A) { continue }
+        std.text.push_scalar(mut salida, c)
+    }
+    salida
+}
+
+/// Un motor sin tiempo por palabra da frases enteras en una sola `Palabra`: aquí se separan.
+priv fn fichas(palabras: Vec<nucleo.Palabra>) -> Vec<Ficha> {
+    let salida: Vec<Ficha> = []
+    for i in 0..palabras.len() {
+        for trozo in palabras[i].texto.split(" ") {
+            let n = normal(trozo)
+            if n.is_empty() { continue }
+            salida.push(Ficha { texto: n, inicio_ms: palabras[i].inicio_ms, fin_ms: palabras[i].fin_ms, origen: i })
+        }
+    }
+    salida
+}
+
+priv fn cierra_frase(texto: str) -> bool {
+    let t = texto.trim()
+    t.ends_with(".") || t.ends_with("?") || t.ends_with("!") || t.ends_with("…")
+}
+
+priv fn a_la_vez(a: Ficha, b: Ficha) -> bool {
+    a.inicio_ms <= b.fin_ms + HOLGURA_MS && b.inicio_ms <= a.fin_ms + HOLGURA_MS
+}
+
+/// Qué fichas de `frase` se oyen también, en orden y a la vez, en `otras`.
+priv fn repetidas(frase: Vec<Ficha>, otras: Vec<Ficha>) -> Vec<bool> {
+    let n = frase.len()
+    let m = otras.len()
+    let ancho = m + 1
+    // Subsecuencia común más larga, contada desde el final.
+    let tabla: Vec<u32> = Vec.filled((n + 1) * ancho, 0)
+    for x in 0..n {
+        let i = n - 1 - x
+        for y in 0..m {
+            let j = m - 1 - y
+            let mejor = std.num.max(tabla[(i + 1) * ancho + j], tabla[i * ancho + j + 1])
+            if frase[i].texto == otras[j].texto && a_la_vez(frase[i], otras[j]) {
+                mejor = std.num.max(mejor, tabla[(i + 1) * ancho + j + 1] + 1)
+            }
+            tabla[i * ancho + j] = mejor
+        }
+    }
+    let salida: Vec<bool> = Vec.filled(n, false)
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < n && j < m {
+        let aqui = tabla[i * ancho + j]
+        if aqui == tabla[(i + 1) * ancho + j] { i += 1 }
+        else if aqui == tabla[i * ancho + j + 1] { j += 1 }
+        else {
+            salida[i] = true
+            i += 1
+            j += 1
+        }
+    }
+    salida
+}
+
+/// Marca en `fuera` las palabras de la frase que son eco.
+priv fn marcar_eco(frase: Vec<Ficha>, sistema: Vec<Ficha>, mut fuera: Vec<bool>) {
+    if frase.is_empty() { return }
+    let cerca: Vec<Ficha> = []
+    let desde = frase[0].inicio_ms
+    let hasta: u64 = 0
+    for f in frase { hasta = std.num.max(hasta, f.fin_ms) }
+    for s in sistema {
+        if s.inicio_ms <= hasta + HOLGURA_MS && desde <= s.fin_ms + HOLGURA_MS { cerca.push(s.clone()) }
+    }
+    let eco = repetidas(frase, cerca)
+    let iguales: u64 = 0
+    for e in eco { if e { iguales += 1 } }
+    if iguales * 100 < frase.len() * 60 { return }
+    let i: u64 = 0
+    while i < frase.len() {
+        let j = i
+        while j < frase.len() && !eco[j] { j += 1 }
+        let propias = j - i >= PROPIAS_SEGUIDAS
+        // `j` es una palabra repetida: siempre es eco. Las anteriores solo si son un resto suelto.
+        for k in i..std.num.min(j + 1, frase.len()) { if k == j || !propias { fuera[frase[k].origen] = true } }
+        i = j + 1
+    }
+}
+
+/// Quita del micrófono lo que en realidad salió por los altavoces: frases que coinciden en el tiempo con
+/// el sistema y se parecen en un 60 % o más. Lo que uno dice a la vez que otro se queda.
+pub fn quitar_eco(mic: Vec<nucleo.Palabra>, sistema: Vec<nucleo.Palabra>) -> Vec<nucleo.Palabra> {
+    let propias = fichas(mic)
+    let ajenas = fichas(sistema)
+    let fuera: Vec<bool> = Vec.filled(mic.len(), false)
+    let frase: Vec<Ficha> = []
+    for f in propias {
+        if !frase.is_empty() {
+            let previa = mic[frase[frase.len() - 1].origen]
+            let otra = frase[frase.len() - 1].origen != f.origen
+            if otra && (cierra_frase(previa.texto) || f.inicio_ms >= previa.fin_ms + PAUSA_FRASE_MS || frase.len() >= FRASE_MAX) {
+                marcar_eco(frase, ajenas, mut fuera)
+                frase = []
+            }
+        }
+        frase.push(f.clone())
+    }
+    marcar_eco(frase, ajenas, mut fuera)
+    let salida: Vec<nucleo.Palabra> = []
+    for i in 0..mic.len() { if !fuera[i] { salida.push(mic[i].clone()) } }
+    salida
+}
