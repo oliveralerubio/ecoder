@@ -1,0 +1,23 @@
+namespace pwspike
+
+extern service Audio {
+    fn record(mut out: [f32], capture_sink: i32) -> i64 = "oido_record"
+    fn version() -> std.ffi.CStr = "transcribe_version"
+}
+
+fn peak(xs: [f32], n: u64) -> f32 {
+    let m: f32 = 0.0
+    for i in 0..n { if xs[i] > m { m = xs[i] } }
+    m
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Audio } {
+        let _ = Audio.version()
+        for s in 0..2i32 {
+            let buf = Vec.filled<f32>(32000, 0.0)
+            let n = Audio.record(mut buf, s)
+            std.sys.Stdio.write_out("fuente $s: $n muestras\n")?
+        }
+    }
+}
