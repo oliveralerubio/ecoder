@@ -1,0 +1,55 @@
+namespace grabadora
+
+/// No se pudo atender una orden, o el servicio no pudo arrancar.
+@derive(Show)
+pub struct ErrorServicio { causa: str }
+
+/// Lo que responde el servicio a toda orden, en una línea de JSON.
+@derive(std.Json, Eq)
+pub struct EstadoServicio {
+    pub grabando: bool = false
+    /// La reunión que se graba.
+    pub id: str = ""
+    pub nombre: str = ""
+    /// Milisegundos desde 1970.
+    pub inicio_ms: u64 = 0
+    /// La reunión que procesa el motor, o vacío.
+    pub procesando: str = ""
+}
+
+priv const MAX_ORDEN: u64 = 256
+priv const ESPERA_RESPUESTA_NS: u64 = 5_000_000_000
+
+/// Manda una orden al servicio y devuelve su estado después de cumplirla.
+/// Órdenes: `alternar`, `grabar`, `descartar`, `estado` y `cola` (hay reuniones nuevas por procesar).
+pub fn ordenar(r: nucleo.Rutas, orden: str) -> EstadoServicio needs { std.sys.Unix, std.sys.Net, std.sys.Poll } fails { ErrorServicio } {
+    let fd = std.sys.Unix.connect(r.socket()) catch { _ => fail ErrorServicio { causa: "El servicio no está en marcha." } }
+    let x = try conversar(fd, orden)
+    std.sys.Net.close_quiet(move fd)
+    let texto = match move x {
+        .Ok(t) => move t
+        .Err(e) => fail ErrorServicio { causa: "El servicio no responde: ${std.sys.IoKind.message(e.kind)}." }
+    }
+    try { std.json.decode<EstadoServicio>(texto)? } catch { _ => fail ErrorServicio { causa: if texto.is_empty() { "El servicio no responde." } else { texto.trim() } } }
+}
+
+priv fn conversar(fd: std.os.Fd, orden: str) -> str needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut p) catch { _ => {} }
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    std.sys.Net.send(fd, "$orden\n")?
+    let b = std.bytes.Bytes.new()
+    let ev: Vec<std.sys.PollEvent> = []
+    loop {
+        if std.sys.Poll.wait(mut p, mut ev, .Some(ESPERA_RESPUESTA_NS))? == 0 { fail std.sys.io(.TimedOut, "") }
+        if std.sys.Net.recv_upto(fd, mut b, 65_536)? == 0 { break }
+    }
+    std.text.from_utf8_lossy(b)
+}
+
+/// Un comando conectado que aún no termina de escribir su orden.
+priv linear struct Cliente {
+    fd: std.os.Fd
+    texto: std.bytes.Bytes
+    hasta: u64
+}

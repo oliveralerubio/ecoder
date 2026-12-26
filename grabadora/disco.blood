@@ -1,0 +1,96 @@
+namespace grabadora
+
+priv fn anotar_fallo(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("oido: $s") }
+
+/// Cierra las reuniones que se quedaron a medias en un corte; las de menos de `minimo_ms` se borran.
+/// Solo con el candado puesto: si hay un servicio vivo, la reunión que graba también está en `grabando`.
+priv fn recuperar_cortadas(r: nucleo.Rutas, minimo_ms: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let todas = nucleo.listar(r) catch { nucleo.ErrorDisco { causa } => {
+        anotar_fallo(causa)
+        return
+    } }
+    for m in todas {
+        if m.estado != "grabando" { continue }
+        let n = m.clone()
+        try {
+            let muestras: u64 = 0
+            for pista in ["mic", "sistema"] {
+                let ruta = r.pista(m.id, pista)
+                let hay = if std.sys.Fs.exists(ruta)? { audio.recuperar(ruta)? } else { 0 }
+                if hay == 0 {
+                    if std.sys.Fs.exists(ruta)? { std.sys.Fs.remove(ruta)? }
+                    audio.escribir(ruta, [])?
+                }
+                muestras = std.num.max<u64>(muestras, hay)
+            }
+            if muestras < minimo_ms * 16 {
+                std.sys.Fs.remove_tree(r.reunion(m.id))?
+                continue
+            }
+            n.duracion_ms = muestras / 16
+            n.fin_ms = n.inicio_ms + n.duracion_ms
+            n.estado = "grabada"
+        } catch {
+            audio.ErrorAudio { causa } => fallida(mut n, "recuperar", causa)
+            std.sys.IoError { path, kind } => fallida(mut n, "recuperar", "$path: ${std.sys.IoKind.message(kind)}")
+        }
+        n.guardar(r) catch { nucleo.ErrorDisco { causa } => anotar_fallo(causa) }
+        anotar_fallo("recuperada ${m.id}: ${n.estado}")
+    }
+}
+
+priv fn fallida(mut m: nucleo.Reunion, paso: str, causa: str) {
+    m.estado = "fallida"
+    m.paso = paso.clone()
+    m.error = causa.clone()
+}
+
+/// Borra el audio de las reuniones ya resumidas hace más de `dias`. Con 0 se conserva siempre.
+priv fn borrar_audio_viejo(r: nucleo.Rutas, dias: u64, ahora_ms: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    if dias == 0 { return }
+    let todas = nucleo.listar(r) catch { _ => return }
+    for m in todas {
+        if m.estado != "resumida" || m.inicio_ms + dias.saturating_mul(86_400_000) > ahora_ms { continue }
+        for pista in ["mic", "sistema"] {
+            let ruta = r.pista(m.id, pista)
+            if std.sys.Fs.exists(ruta) ?? false {
+                std.sys.Fs.remove(ruta) catch { std.sys.IoError { path, kind } => anotar_fallo("$path: ${std.sys.IoKind.message(kind)}") }
+            }
+        }
+    }
+}
+
+test "tras un corte la reunión queda grabada y lo muy corto se borra" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let r = nucleo.Rutas { datos: "/d", config: "/c", ejecucion: "/x" }
+        for (id, muestras) in [("larga", 200_000u64), ("corta", 50_000u64)] {
+            nucleo.carpeta_privada(r.reunion(id))?
+            nucleo.Reunion { id: id.clone(), estado: "grabando", inicio_ms: 1000 }.guardar(r)?
+            audio.escribir(r.pista(id, "mic"), Vec.filled<f32>(muestras, 0.1))?
+        }
+        let d = std.sys.Fs.read(r.pista("larga", "mic"))?
+        std.sys.Fs.write(r.pista("larga", "mic"), d.slice(0, d.len() - 3))?
+        recuperar_cortadas(r, 10_000)
+        let m = nucleo.Reunion.leer(r, "larga")?
+        assert m.estado == "grabada" && m.duracion_ms == 196_608 / 16 && m.fin_ms == 1000 + m.duracion_ms
+        assert audio.leer(r.pista("larga", "mic"))?.len() == 196_608 && audio.leer(r.pista("larga", "sistema"))?.is_empty()
+        assert !std.sys.Fs.exists(r.reunion("corta"))?
+    }
+}
+
+test "solo se borra el audio viejo de lo ya resumido" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let r = nucleo.Rutas { datos: "/d", config: "/c", ejecucion: "/x" }
+        let dia: u64 = 86_400_000
+        for (id, estado, inicio) in [("vieja", "resumida", dia), ("nueva", "resumida", 39 * dia), ("pendiente", "grabada", dia)] {
+            nucleo.carpeta_privada(r.reunion(id))?
+            nucleo.Reunion { id: id.clone(), estado: estado.clone(), inicio_ms: inicio }.guardar(r)?
+            std.sys.write_text(r.pista(id, "mic"), "x")?
+        }
+        borrar_audio_viejo(r, 0, 40 * dia)
+        assert std.sys.Fs.exists(r.pista("vieja", "mic"))?
+        borrar_audio_viejo(r, 30, 40 * dia)
+        assert !std.sys.Fs.exists(r.pista("vieja", "mic"))? && std.sys.Fs.exists(r.pista("nueva", "mic"))? && std.sys.Fs.exists(r.pista("pendiente", "mic"))?
+        assert nucleo.listar(r)?.len() == 3
+    }
+}

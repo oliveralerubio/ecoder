@@ -1,0 +1,697 @@
+namespace grabadora
+
+/// Lo que solo cambian las pruebas.
+@derive(Copy)
+pub struct Ajustes {
+    pub tiempos: Tiempos = Tiempos {}
+    pub minimo_disco: u64 = 2_000_000_000
+}
+
+/// `OIDO_PRUEBA_TIEMPOS`: detección, sin micrófono, silencio manual, silencio en llamada y mínimo, en
+/// milisegundos y separados por comas. `OIDO_PRUEBA_DISCO`: bytes libres mínimos.
+pub fn Ajustes.del_entorno() -> Ajustes needs { std.sys.Env } {
+    let a = Ajustes {}
+    let v: Vec<u64> = []
+    for x in (std.sys.Env.var("OIDO_PRUEBA_TIEMPOS") ?? "").split(",") {
+        let n: Option<u64> = try std.num.parse_u64(x)
+        if n is .Some(n) { v.push(n) }
+    }
+    if v.len() == 5 { a.tiempos = Tiempos { deteccion_ms: v[0], sin_mic_ms: v[1], silencio_manual_ms: v[2], silencio_llamada_ms: v[3], minimo_ms: v[4] } }
+    if std.sys.Env.var("OIDO_PRUEBA_DISCO") is .Some(x) { a.minimo_disco = std.num.parse_u64(x) ?? a.minimo_disco }
+    a
+}
+
+/// Una pista abierta en disco.
+priv linear struct PistaViva {
+    escritor: audio.Escritor
+    alineacion: Alineacion
+}
+
+pub linear struct Servicio {
+    priv rutas: nucleo.Rutas
+    priv config: nucleo.Config
+    priv ajustes: Ajustes
+    priv motor: str
+    priv ruta_sonido: str
+    priv poller: std.sys.Poller
+    /// Vacío mientras no hay servidor de sonido.
+    priv enchufe: Vec<std.os.Fd>
+    priv pulso: Pulso
+    priv reconectar: u64 = 0
+    priv consultar_desde: u64 = 0
+    priv maquina: Maquina
+    priv reunion: Option<nucleo.Reunion> = .None
+    priv inicio: u64 = 0
+    /// Vacía, o las dos: micrófono y sistema.
+    priv pistas: Vec<PistaViva>
+    priv quiere: [str; 2]
+    priv tiene: [str; 2]
+    priv reabrir_desde: [u64; 2]
+    priv asegurar_en: u64 = 0
+    priv mirar_disco_en: u64 = 0
+    priv hijos: Vec<Hijo>
+    priv clientes: Vec<Cliente>
+    /// Reuniones que el motor debe terminar: al acabar se avisa de cada una.
+    priv en_cola: Vec<str>
+    /// Lo pendiente cuando se lanzó el motor. Si no cambia, el motor no avanza.
+    priv lanzado: str = ""
+    priv cola_en: Option<u64> = .Some(0)
+    priv espera_cola: u64 = ESPERA_COLA
+    priv limpiar_en: u64 = 0
+    priv suspendido: u64
+    priv salir: bool = false
+}
+
+priv const ESPERA_COLA: u64 = 300_000
+priv const MAX_HIJOS: u64 = 8
+priv const MAX_CLIENTES: u64 = 16
+priv const DIA: u64 = 86_400_000
+/// Una muestra por encima de esto (unos -40 dB) cuenta como sonido. El ruido de un micrófono queda por debajo.
+priv const SE_OYE: i32 = 330
+
+// Qué descriptor despertó al bucle: el tipo va en la mitad alta de la marca y el descriptor en la baja.
+priv const D_SENAL: u64 = 1
+priv const D_CONTROL: u64 = 2
+priv const D_SONIDO: u64 = 3
+priv const D_CLIENTE: u64 = 4
+priv const D_HIJO: u64 = 5
+
+priv fn marca(tipo: u64, fd: std.os.Fd) -> std.sys.Token { std.sys.Token { raw: (tipo << 32) | fd.borrow().raw_fd().to_u64() } }
+priv fn numero(fd: std.os.Fd) -> u64 { fd.borrow().raw_fd().to_u64() }
+
+priv fn ahora_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+priv fn pared_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+priv fn texto_io(e: std.sys.IoError) -> str { "${e.path}: ${std.sys.IoKind.message(e.kind)}" }
+
+/// Escucha hasta recibir TERM o INT. Solo puede haber uno por usuario: si ya hay otro, falla.
+/// `motor` es la ruta de `oido-motor`; vacía, el que está junto a este programa (o `OIDO_MOTOR`).
+pub fn servicio(rutas: nucleo.Rutas, config: nucleo.Config, motor: str = "")
+    needs { std.sys.Host, Linux } fails { ErrorServicio } {
+    try { nucleo.carpeta_privada(rutas.datos)?; nucleo.carpeta_privada(rutas.reuniones())? } catch { nucleo.ErrorDisco { causa } => fail ErrorServicio { causa } }
+    let candado = try { std.sys.Fs.try_lock_path("${rutas.ejecucion}/oido.lock")? } catch { e => fail ErrorServicio { causa: texto_io(e) } }
+    let .Some(candado) = candado else { fail ErrorServicio { causa: "oido ya está escuchando." } }
+    let r = try escuchar(rutas, config, motor)
+    std.sys.Fs.Lock.release(move candado)
+    if r is .Err(e) { fail ErrorServicio { causa: texto_io(e) } }
+}
+
+priv fn escuchar(rutas: nucleo.Rutas, config: nucleo.Config, motor: str) needs { std.sys.Host, Linux } fails { std.sys.IoError } {
+    let socket = rutas.socket()
+    // Con el candado puesto, un socket que ya existe es de un servicio que murió.
+    std.sys.Fs.remove(socket) catch { _ => {} }
+    let control = std.sys.Unix.listen_with_mode(socket, 16, 384)?
+    defer {
+        std.sys.Net.close_quiet(move control)
+        std.sys.Fs.remove(socket) catch { _ => {} }
+    }
+    std.sys.Net.set_nonblocking(control, true)?
+    let senales = std.sys.Signals.open([.Term, .Int])?
+    defer std.sys.Signals.close(move senales) catch { _ => {} }
+    let poller = std.sys.Poll.open()?
+    let legible = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poller, control.borrow(), marca(D_CONTROL, control), legible)?
+    if std.sys.Signals.poll_fd(senales) is .Some(fd) { std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: D_SENAL << 32 }, legible)? }
+
+    let ajustes = Ajustes.del_entorno()
+    let s = Servicio {
+        rutas: rutas.clone(), config: config.clone(), ajustes, poller: move poller
+        motor: elegir_motor(motor)
+        ruta_sonido: ruta_sonido()
+        enchufe: Vec.new_linear(), pulso: Pulso.nuevo()
+        maquina: Maquina.nueva(config.automatica, ajustes.tiempos)
+        pistas: Vec.new_linear(), hijos: Vec.new_linear(), clientes: Vec.new_linear(), en_cola: []
+        quiere: ["", ""], tiene: ["", ""], reabrir_desde: [0, 0]
+        suspendido: con_suspension_ms() - ahora_ms()
+    }
+    recuperar_cortadas(rutas, ajustes.tiempos.minimo_ms)
+    let ev: Vec<std.sys.PollEvent> = []
+    while !s.salir {
+        s.atender_reloj()
+        let espera = s.espera_ns()
+        // Una señal puede cortar la espera; se vuelve a entrar.
+        let _ = std.sys.Poll.wait(mut s.poller, mut ev, .Some(espera)) catch { std.sys.IoError { kind, .. } => {
+            if !kind.is_interrupted() { s.salir = true }
+            0u64
+        } }
+        for e in ev {
+            let fd = e.token.raw & 0xffff_ffff
+            match e.token.raw >> 32 {
+                1 => while (std.sys.Signals.try_recv(senales) ?? .None) is .Some(_) { s.salir = true }
+                2 => s.llega_cliente(control)
+                3 => s.llega_sonido()
+                4 => s.habla_cliente(fd)
+                5 => s.termina_hijo(fd)
+                _ => {}
+            }
+        }
+    }
+    s.cerrar_todo()
+}
+
+priv fn elegir_motor(motor: str) -> str needs { std.sys.Env, std.sys.Process } {
+    if !motor.is_empty() { return motor.clone() }
+    if std.sys.Env.var_non_empty("OIDO_MOTOR") is .Some(m) { return m.clone() }
+    let yo = std.sys.Process.self_path() ?? ""
+    std.path.join(std.path.parent(yo) ?? ".", "oido-motor")
+}
+
+priv fn ruta_sonido() -> str needs { std.sys.Env } {
+    let s = std.sys.Env.var("PULSE_SERVER") ?? ""
+    if s.starts_with("unix:") { return s[5..s.len()].clone() }
+    "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run"}/pulse/native"
+}
+
+// Reloj
+
+priv fn Servicio.espera_ns(s: Servicio) -> u64 needs { std.sys.Clock } {
+    let t = ahora_ms()
+    let p = s.limpiar_en
+    if s.enchufe.is_empty_linear() { p = std.num.min<u64>(p, s.reconectar) }
+    if s.pulso.cambio { p = std.num.min<u64>(p, s.consultar_desde) }
+    if s.maquina.plazo() is .Some(x) { p = std.num.min<u64>(p, x) }
+    if s.cola_en is .Some(x) { p = std.num.min<u64>(p, x) }
+    // Grabando llegan bloques cinco veces por segundo; esto solo cuenta si dejan de llegar.
+    if s.reunion is .Some(_) { p = std.num.min<u64>(p, t + 500) }
+    for h in s.hijos.view_linear() { p = std.num.min<u64>(p, h.hasta) }
+    for c in s.clientes.view_linear() { p = std.num.min<u64>(p, c.hasta) }
+    (if p > t { p - t } else { 0u64 }) * 1_000_000
+}
+
+priv fn Servicio.atender_reloj(mut s: Servicio) needs { std.sys.Host, Linux } {
+    let t = ahora_ms()
+    let suspendido = con_suspension_ms() - t
+    if suspendido > s.suspendido + 2000 { s.hacer(t, s.maquina.cortar(t, .Suspension)) }
+    s.suspendido = suspendido
+    if s.enchufe.is_empty_linear() && t >= s.reconectar { s.conectar_sonido(t) }
+    if s.pulso.cambio && t >= s.consultar_desde {
+        // Un cambio suele traer varios sucesos seguidos.
+        s.consultar_desde = t + 200
+        s.pulso.consultar()
+        s.enviar_sonido()
+    }
+    s.hacer(t, s.maquina.revisar(t))
+    if s.reunion is .Some(_) { s.cuidar_grabacion(t) }
+    if t >= s.limpiar_en {
+        s.limpiar_en = t + DIA
+        borrar_audio_viejo(s.rutas, s.config.conservar_audio_dias, pared_ms())
+    }
+    if s.cola_en is .Some(x) && t >= x { s.revisar_cola(t) }
+    let i: u64 = 0
+    while i < s.hijos.len_linear() {
+        if t < s.hijos[i].hasta {
+            i += 1
+            continue
+        }
+        if s.hijos[i].avisado { s.matar(i) } else {
+            s.retirar(i, t)
+            i += 1
+        }
+    }
+    let k: u64 = 0
+    while k < s.clientes.len_linear() { if t >= s.clientes[k].hasta { s.despedir(k) } else { k += 1 } }
+}
+
+// Sonido
+
+priv fn Servicio.conectar_sonido(mut s: Servicio, t: u64) needs { std.sys.Host } {
+    s.reconectar = t + 2000
+    let fd = std.sys.Unix.connect(s.ruta_sonido) catch { _ => return }
+    let listo = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        std.sys.Poll.register_fd(mut s.poller, fd.borrow(), marca(D_SONIDO, fd), std.sys.Interest.of(.Readable))?
+    }
+    s.enchufe.push_linear(move fd)
+    s.pulso = Pulso.nuevo()
+    s.tiene = ["", ""]
+    if listo is .Err(_) { s.soltar_sonido("no se pudo vigilar") } else { s.enviar_sonido() }
+}
+
+priv fn Servicio.soltar_sonido(mut s: Servicio, causa: str) needs { std.sys.Host } {
+    let fd = s.enchufe.pop_linear() catch { _ => return }
+    std.sys.Poll.deregister_fd(mut s.poller, fd.borrow()) catch { _ => {} }
+    std.sys.Net.close_quiet(move fd)
+    anotar_fallo("se perdió el servidor de sonido: $causa")
+    s.pulso = Pulso.nuevo()
+    s.tiene = ["", ""]
+    s.reconectar = ahora_ms() + 1000
+}
+
+priv fn Servicio.enviar_sonido(mut s: Servicio) needs { std.sys.Host } {
+    if s.enchufe.is_empty_linear() { return }
+    let desde: u64 = 0
+    while desde < s.pulso.salida.len() {
+        // Son peticiones de unos cientos de bytes: si no caben, el servidor está colgado.
+        desde += std.sys.Net.send_from(s.enchufe[0], s.pulso.salida, desde) catch { std.sys.IoError { kind, .. } => {
+            s.soltar_sonido(std.sys.IoKind.message(kind))
+            return
+        } }
+    }
+    s.pulso.salida.clear()
+}
+
+priv fn Servicio.llega_sonido(mut s: Servicio) needs { std.sys.Host, Linux } {
+    if s.enchufe.is_empty_linear() { return }
+    let b = std.bytes.Bytes.with_capacity(65_536)
+    let n = std.sys.Net.recv_upto(s.enchufe[0], mut b, 65_536) catch { std.sys.IoError { kind, .. } => {
+        if !(kind is .WouldBlock) { s.soltar_sonido(std.sys.IoKind.message(kind)) }
+        return
+    } }
+    if n == 0 {
+        s.soltar_sonido("se cerró")
+        return
+    }
+    s.pulso.recibir(b) catch { MalMensaje { en } => {
+        s.soltar_sonido("mensaje no entendido ($en)")
+        return
+    } }
+    let t = ahora_ms()
+    for k in 0..2 { s.guardar_audio(t, k) }
+    if s.pulso.instantanea(s.config.apps) is .Some(i) {
+        s.hacer(t, s.maquina.sonido_cambio(t, i))
+        s.reabrir_desde = [0, 0]
+    }
+    s.elegir_pistas(t)
+    s.enviar_sonido()
+}
+
+/// Deja abierto en cada pista el dispositivo que se quiere, y solo toca la que cambia.
+priv fn Servicio.elegir_pistas(mut s: Servicio, t: u64) {
+    for k in 0..2 {
+        if s.tiene[k] != s.quiere[k] {
+            s.pulso.cerrar(k)
+            s.tiene[k] = ""
+        }
+        // Un dispositivo recién desaparecido puede tardar en volver: se intenta cada dos segundos.
+        if !s.pulso.cerrada(k) || s.quiere[k].is_empty() || !s.pulso.lista || t < s.reabrir_desde[k] { continue }
+        s.pulso.abrir(k, s.quiere[k])
+        s.tiene[k] = s.quiere[k].clone()
+        s.reabrir_desde[k] = t + 2000
+        if k < s.pistas.len_linear() { s.pistas[k].alineacion.reiniciar() }
+    }
+}
+
+priv fn hay_sonido(pcm: [u8]) -> bool {
+    for i in 0..pcm.len() / 2 {
+        let m = std.bytes.load_u16_le(pcm, i * 2).to_i16().to_i32()
+        if m > SE_OYE || m < - SE_OYE { return true }
+    }
+    false
+}
+
+priv fn Servicio.guardar_audio(mut s: Servicio, t: u64, k: u64) needs { std.sys.Host, Linux } {
+    let n = s.pulso.pcm[k].len() / 2
+    if n == 0 { return }
+    if k < s.pistas.len_linear() {
+        let a = s.pistas[k].alineacion.llegan(t - s.inicio, n)
+        if hay_sonido(s.pulso.pcm[k]) { s.maquina.se_oye(t) }
+        let r = try {
+            s.pistas[k].escritor.silencio(a.silencio)?
+            s.pistas[k].escritor.escribir(s.pulso.pcm[k].view_range(a.descartar * 2, n * 2))?
+        }
+        if r is .Err(e) { s.no_se_puede_escribir(t, e.causa) }
+    }
+    s.pulso.pcm[k].clear()
+}
+
+// Grabación
+
+priv fn Servicio.cuidar_grabacion(mut s: Servicio, t: u64) needs { std.sys.Host, Linux } {
+    s.elegir_pistas(t)
+    s.enviar_sonido()
+    let fallo = ""
+    let asegurar = t >= s.asegurar_en
+    if asegurar { s.asegurar_en = t + 1000 }
+    for k in 0..s.pistas.len_linear() {
+        let falta = s.pistas[k].alineacion.faltan(t - s.inicio)
+        try {
+            s.pistas[k].escritor.silencio(falta)?
+            if asegurar { s.pistas[k].escritor.asegurar()? }
+        } catch { audio.ErrorAudio { causa } => fallo = causa.clone() }
+    }
+    if !fallo.is_empty() { s.no_se_puede_escribir(t, fallo) }
+    if t >= s.mirar_disco_en && s.reunion is .Some(_) {
+        s.mirar_disco_en = t + 10_000
+        if disco_libre(s.rutas.datos) < s.ajustes.minimo_disco {
+            s.hacer(t, s.maquina.cortar(t, .SinDisco))
+            s.avisar(aviso_texto("Dejé de grabar: queda poco disco", "Hacen falta al menos 2 GB libres."), .Suelto)
+        }
+    }
+}
+
+priv fn Servicio.no_se_puede_escribir(mut s: Servicio, t: u64, causa: str) needs { std.sys.Host, Linux } {
+    anotar_fallo(causa)
+    s.hacer(t, s.maquina.cortar(t, .SinDisco))
+    s.avisar(aviso_falla("grabar", causa), .Suelto)
+}
+
+priv fn Servicio.hacer(mut s: Servicio, t: u64, acciones: Vec<Accion>) needs { std.sys.Host, Linux } {
+    for a in acciones {
+        match a {
+            .Empezar { tipo, clave, nombre } => s.empezar(t, tipo, clave, nombre)
+            .Usar { mic, salida } => {
+                s.quiere = [mic.clone(), salida.clone()]
+                s.elegir_pistas(t)
+                s.enviar_sonido()
+            }
+            .Nombrar { clave, nombre } => if s.reunion is .Some(m) {
+                let n = m.clone()
+                n.nombre = nombre_llamada(ventanas(), clave, nombre)
+                n.guardar(s.rutas) catch { nucleo.ErrorDisco { causa } => anotar_fallo(causa) }
+                s.reunion = .Some(n)
+            }
+            .Preguntar { clave, nombre } => s.avisar(aviso_pregunta(nombre_llamada(ventanas(), clave, nombre)), .Pregunta { clave: clave.clone() })
+            .Terminar { hasta_ms } => s.terminar(t, hasta_ms)
+            .Borrar => if s.cerrar_pistas(t) is .Some(m) {
+                std.sys.Fs.remove_tree(s.rutas.reunion(m.id)) catch { e => anotar_fallo(texto_io(e)) }
+                anotar_fallo("borrada ${m.id}")
+            }
+        }
+    }
+}
+
+priv fn ventanas() -> str needs { std.sys.Process } {
+    let c = std.sys.command("hyprctl")
+    for x in ["-i", "0", "clients", "-j"] { std.sys.arg(mut c, x) }
+    std.sys.timeout(mut c, 1_000_000_000)
+    try { std.sys.Process.run(c)?.stdout } catch { _ => "" }
+}
+
+priv fn Servicio.empezar(mut s: Servicio, t: u64, tipo: Tipo, clave: str, app: str) needs { std.sys.Host, Linux } {
+    s.retirar_avisos(t)
+    let pared = pared_ms()
+    let hora = std.time.Timestamp { ns: pared.to_i64() * 1_000_000 }
+    let base = std.time.format_civil(std.time.local(hora) ?? std.time.utc(hora), "%Y-%m-%d_%H-%M-%S")
+    let id = base.clone()
+    let i: u64 = 2
+    while std.sys.Fs.exists(s.rutas.reunion(id)) ?? false {
+        id = "$base-$i"
+        i += 1
+    }
+    let m = nucleo.Reunion {
+        id: id.clone(), estado: "grabando", inicio_ms: pared
+        tipo: if tipo == .Llamada { "llamada" } else { "manual" }
+        nombre: if clave.is_empty() { "" } else { nombre_llamada(ventanas(), clave, app) }
+    }
+    s.inicio = t
+    s.asegurar_en = t
+    s.mirar_disco_en = t
+    let r = try s.crear_pistas(m)
+    s.reunion = .Some(m.clone())
+    if r is .Err(e) {
+        s.no_se_puede_escribir(t, e.causa)
+        return
+    }
+    anotar_fallo("grabando $id")
+    s.avisar(aviso_inicio(m.nombre), .Inicio { id })
+}
+
+priv fn Servicio.crear_pistas(mut s: Servicio, m: nucleo.Reunion) needs { std.sys.Host } fails { nucleo.ErrorDisco } {
+    nucleo.carpeta_privada(s.rutas.reunion(m.id))?
+    m.guardar(s.rutas)?
+    for pista in ["mic", "sistema"] {
+        let e = audio.Escritor.crear(s.rutas.pista(m.id, pista)) catch { audio.ErrorAudio { causa } => fail nucleo.ErrorDisco { causa } }
+        s.pistas.push_linear(PistaViva { escritor: move e, alineacion: Alineacion {} })
+    }
+}
+
+/// Cierra lo que se graba, con las dos pistas igual de largas.
+priv fn Servicio.cerrar_pistas(mut s: Servicio, t: u64) -> Option<nucleo.Reunion> needs { std.sys.Host } {
+    s.quiere = ["", ""]
+    s.elegir_pistas(t)
+    s.enviar_sonido()
+    s.retirar_avisos(t)
+    while (try s.pistas.pop_linear()) is .Ok(p) {
+        let PistaViva { escritor, alineacion } = move p
+        let falta = alineacion.completar(t - s.inicio)
+        escritor.silencio(falta) catch { audio.ErrorAudio { causa } => anotar_fallo(causa) }
+        let _ = escritor.cerrar() catch { audio.ErrorAudio { causa } => {
+            anotar_fallo(causa)
+            0u64
+        } }
+    }
+    std.mem.replace(mut s.reunion, .None)
+}
+
+priv fn Servicio.terminar(mut s: Servicio, t: u64, hasta: u64) needs { std.sys.Host, Linux } {
+    let .Some(n) = s.cerrar_pistas(t) else { return }
+    n.duracion_ms = std.num.min<u64>(hasta, t) - s.inicio
+    n.fin_ms = n.inicio_ms + n.duracion_ms
+    n.estado = "grabada"
+    if hasta + 1000 < t {
+        for pista in ["mic", "sistema"] {
+            let _ = audio.recuperar(s.rutas.pista(n.id, pista), n.duracion_ms * 16) catch { audio.ErrorAudio { causa } => {
+                anotar_fallo(causa)
+                0u64
+            } }
+        }
+    }
+    n.guardar(s.rutas) catch { nucleo.ErrorDisco { causa } => anotar_fallo(causa) }
+    anotar_fallo("grabada ${n.id}, ${n.duracion_ms / 1000} s")
+    s.cola_en = .Some(t)
+}
+
+// Hijos
+
+priv fn Servicio.lanzar(mut s: Servicio, c: std.sys.Command, asunto: Asunto, vida_ms: u64) needs { std.sys.Host, Linux } {
+    let motor = asunto == .Motor
+    // Con tope: ni un gestor de avisos roto puede acumular procesos.
+    if !motor && s.hijos.len_linear() >= MAX_HIJOS {
+        for i in 0..s.hijos.len_linear() {
+            if s.hijos[i].asunto != .Motor {
+                s.matar(i)
+                break
+            }
+        }
+    }
+    let o = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: if motor { .Inherit } else { .Capture }
+        stderr: if motor { .Inherit } else { .Null }
+        own_group: true, reset_sigpipe: true
+    }
+    let p = std.sys.spawn_io(c, o) catch { e => {
+        anotar_fallo(texto_io(e))
+        return
+    } }
+    let crudo = Linux.pidfd_open(p.pid().to_i32(), 0) catch { std.os.Errno { code } => {
+        anotar_fallo("no se pudo vigilar ${c.program} ($code)")
+        p.abort()
+        return
+    } }
+    let pidfd = std.os.from_raw(crudo)
+    std.sys.Poll.register_fd(mut s.poller, pidfd.borrow(), marca(D_HIJO, pidfd), std.sys.Interest.of(.Readable)) catch { e => anotar_fallo(texto_io(e)) }
+    s.hijos.push_linear(Hijo { proceso: move p, pidfd: move pidfd, asunto: asunto.clone(), hasta: ahora_ms() + vida_ms })
+}
+
+priv fn Servicio.avisar(mut s: Servicio, a: Aviso, asunto: Asunto) needs { std.sys.Host, Linux } { s.lanzar(orden_aviso(a), asunto, a.vida_ms) }
+
+/// Pide a un hijo que termine: `notify-send` cierra su aviso al recibir INT.
+priv fn Servicio.retirar(mut s: Servicio, i: u64, t: u64) needs { std.sys.Process } {
+    std.sys.Process.kill(s.hijos[i].proceso.pid().to_u64(), 2) catch { _ => {} }
+    s.hijos[i].avisado = true
+    s.hijos[i].hasta = t + 2000
+}
+
+priv fn Servicio.retirar_avisos(mut s: Servicio, t: u64) needs { std.sys.Process } {
+    for i in 0..s.hijos.len_linear() { if !s.hijos[i].avisado && s.hijos[i].asunto is .Inicio(_) | .Pregunta(_) { s.retirar(i, t) } }
+}
+
+priv fn Servicio.sacar(mut s: Servicio, i: u64) -> (std.sys.IoChild, Asunto) needs { std.sys.Host } fails { std.NotFound } {
+    let Hijo { proceso, pidfd, asunto, hasta: _, avisado: _ } = s.hijos.remove(i)?
+    std.sys.Poll.deregister_fd(mut s.poller, pidfd.borrow()) catch { _ => {} }
+    std.sys.Net.close_quiet(move pidfd)
+    (move proceso, move asunto)
+}
+
+priv fn Servicio.matar(mut s: Servicio, i: u64) needs { std.sys.Host } {
+    let (p, asunto) = s.sacar(i) catch { _ => return }
+    p.abort()
+    if asunto == .Motor { s.cola_en = .Some(ahora_ms()) }
+}
+
+priv fn Servicio.termina_hijo(mut s: Servicio, fd: u64) needs { std.sys.Host, Linux } {
+    let k = s.hijos.len_linear()
+    for i in 0..s.hijos.len_linear() { if numero(s.hijos[i].pidfd) == fd { k = i } }
+    let (p, asunto) = s.sacar(k) catch { _ => return }
+    let r = p.close() catch { e => {
+        anotar_fallo(texto_io(e))
+        return
+    } }
+    let t = ahora_ms()
+    let boton = r.stdout.trim()
+    match asunto {
+        .Motor => {
+            s.contar_resultados()
+            s.revisar_cola(t)
+        }
+        .Inicio { id } => if boton == "descartar" && s.reunion is .Some(m) && m.id == id { s.hacer(t, s.maquina.ordenar(t, .Descartar)) }
+        .Pregunta { .. } => if boton == "grabar" { s.hacer(t, s.maquina.ordenar(t, .Grabar)) }
+        .Lista { nota } => if boton == "abrir" { s.lanzar(orden_abrir(nota), .Suelto, 10 * SEGUNDO) }
+        .Falla { id } => if boton == "reintentar" { s.reintentar(id, t) }
+        .Suelto => {}
+    }
+}
+
+// Cola del motor
+
+priv fn Servicio.procesa(s: Servicio) -> bool {
+    for h in s.hijos.view_linear() { if h.asunto == .Motor { return true } }
+    false
+}
+
+/// Lanza el motor si hay algo listo, o deja dicho cuándo volver a mirar.
+priv fn Servicio.revisar_cola(mut s: Servicio, t: u64) needs { std.sys.Host, Linux } {
+    s.cola_en = .None
+    if s.procesa() { return }
+    let pared = pared_ms()
+    let listas = ""
+    let en: u64 = std.u64.MAX
+    let todas = nucleo.listar(s.rutas) catch { nucleo.ErrorDisco { causa } => {
+        anotar_fallo(causa)
+        return
+    } }
+    for m in todas {
+        if m.estado != "grabada" && m.estado != "transcrita" { continue }
+        if !s.en_cola.contains(m.id) { s.en_cola.push(m.id.clone()) }
+        if m.reintentar_ms > pared { en = std.num.min<u64>(en, m.reintentar_ms - pared) } else { listas.push("${m.id} ${m.estado} ${m.intentos} ${m.reintentar_ms}\n") }
+    }
+    if !listas.is_empty() {
+        if listas != s.lanzado {
+            s.lanzado = listas.clone()
+            s.espera_cola = ESPERA_COLA
+            s.lanzar_motor()
+            return
+        }
+        // El motor acabó sin avanzar nada: se vuelve a intentar, cada vez más tarde.
+        en = std.num.min<u64>(en, s.espera_cola)
+        s.espera_cola = std.num.min<u64>(s.espera_cola * 2, 12 * ESPERA_COLA)
+        s.lanzado = ""
+    }
+    // Mientras el equipo está suspendido este reloj no corre: se mira al menos cada diez minutos.
+    if en != std.u64.MAX { s.cola_en = .Some(t + std.num.min<u64>(en, 10 * MINUTO)) }
+}
+
+priv fn Servicio.lanzar_motor(mut s: Servicio) needs { std.sys.Host, Linux } {
+    let c = std.sys.command("nice")
+    for x in ["-n", "10", s.motor.clone(), "cola"] { std.sys.arg(mut c, x) }
+    s.lanzar(c, .Motor, 6 * 60 * MINUTO)
+}
+
+/// Avisa de cada reunión que el motor terminó o dio por perdida.
+priv fn Servicio.contar_resultados(mut s: Servicio) needs { std.sys.Host, Linux } {
+    let siguen: Vec<str> = []
+    for id in s.en_cola.clone() {
+        let m = nucleo.Reunion.leer(s.rutas, id) catch { _ => continue }
+        match m.estado {
+            "resumida" => {
+                let (titulo, nota) = leer_resumen(s.rutas, id)
+                s.avisar(aviso_lista(if titulo.is_empty() { m.nombre } else { titulo }, nota), .Lista { nota })
+            }
+            "fallida" => s.avisar(aviso_falla(m.paso, m.error), .Falla { id: id.clone() })
+            _ => siguen.push(id.clone())
+        }
+    }
+    s.en_cola = move siguen
+}
+
+/// El título y la ruta de la nota que dejó el motor en `resumen.json`, si los hay.
+priv fn leer_resumen(r: nucleo.Rutas, id: str) -> (str, str) needs { std.sys.Fs } {
+    let texto = nucleo.leer("${r.reunion(id)}/resumen.json") catch { _ => return ("", "") }
+    let datos = std.bytes.of_str(texto)
+    let c = std.json.Cursor.new(datos)
+    (c.str_or("titulo", "") ?? "", c.str_or("nota", "") ?? "")
+}
+
+priv fn Servicio.reintentar(mut s: Servicio, id: str, t: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let m = nucleo.Reunion.leer(s.rutas, id) catch { _ => return }
+    if m.estado != "fallida" { return }
+    let n = m.clone()
+    n.estado = if m.paso == "resumir" { "transcrita" } else { "grabada" }
+    n.paso = ""
+    n.error = ""
+    n.intentos = 0
+    n.reintentar_ms = 0
+    n.guardar(s.rutas) catch { nucleo.ErrorDisco { causa } => anotar_fallo(causa) }
+    s.lanzado = ""
+    s.cola_en = .Some(t)
+}
+
+// Órdenes
+
+priv fn Servicio.llega_cliente(mut s: Servicio, control: std.os.Fd) needs { std.sys.Host } {
+    let fd = std.sys.Unix.accept(control) catch { _ => return }
+    if s.clientes.len_linear() >= MAX_CLIENTES { s.despedir(0) }
+    let r = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        std.sys.Poll.register_fd(mut s.poller, fd.borrow(), marca(D_CLIENTE, fd), std.sys.Interest.of(.Readable))?
+    }
+    s.clientes.push_linear(Cliente { fd: move fd, texto: std.bytes.Bytes.new(), hasta: ahora_ms() + 5 * SEGUNDO })
+    if r is .Err(_) { s.despedir(s.clientes.len_linear() - 1) }
+}
+
+priv fn Servicio.despedir(mut s: Servicio, i: u64) needs { std.sys.Host } {
+    let Cliente { fd, texto: _, hasta: _ } = s.clientes.remove(i) catch { _ => return }
+    std.sys.Poll.deregister_fd(mut s.poller, fd.borrow()) catch { _ => {} }
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn Servicio.habla_cliente(mut s: Servicio, fd: u64) needs { std.sys.Host, Linux } {
+    let k = s.clientes.len_linear()
+    for i in 0..s.clientes.len_linear() { if numero(s.clientes[i].fd) == fd { k = i } }
+    if k == s.clientes.len_linear() { return }
+    let b = std.bytes.Bytes.new()
+    let n = std.sys.Net.recv_upto(s.clientes[k].fd, mut b, MAX_ORDEN) catch { std.sys.IoError { kind, .. } => {
+        if !(kind is .WouldBlock) { s.despedir(k) }
+        return
+    } }
+    s.clientes[k].texto.push_bytes(b)
+    let texto = std.text.from_utf8_lossy(s.clientes[k].texto)
+    if n == 0 || texto.len() > MAX_ORDEN { s.despedir(k) } else if texto.contains("\n") {
+        let respuesta = s.obedecer(texto.trim())
+        // Cabe de sobra en el búfer del socket; si el otro se fue, no importa.
+        std.sys.Net.send(s.clientes[k].fd, "$respuesta\n") catch { _ => {} }
+        s.despedir(k)
+    }
+}
+
+priv fn Servicio.obedecer(mut s: Servicio, orden: str) -> str needs { std.sys.Host, Linux } {
+    let t = ahora_ms()
+    match orden {
+        "alternar" => s.hacer(t, s.maquina.ordenar(t, .Alternar))
+        "grabar" => s.hacer(t, s.maquina.ordenar(t, .Grabar))
+        "descartar" => s.hacer(t, s.maquina.ordenar(t, .Descartar))
+        "cola" => {
+            s.lanzado = ""
+            s.revisar_cola(t)
+        }
+        "estado" => {}
+        _ => return "No conozco esa orden."
+    }
+    let e = EstadoServicio {}
+    if s.reunion is .Some(m) { e = EstadoServicio { grabando: true, id: m.id.clone(), nombre: m.nombre.clone(), inicio_ms: m.inicio_ms } }
+    if s.procesa() && !s.en_cola.is_empty() { e.procesando = s.en_cola[0].clone() }
+    std.json.encode(e)
+}
+
+priv fn Servicio.cerrar_todo(move s: Servicio) needs { std.sys.Host, Linux } {
+    let t = ahora_ms()
+    s.hacer(t, s.maquina.cortar(t, .Cierre))
+    std.sys.Poll.close(mut s.poller) catch { _ => {} }
+    let Servicio { enchufe, pistas, hijos, clientes, .. } = move s
+    enchufe.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+    clientes.drain_with { move c => {
+        let Cliente { fd, texto: _, hasta: _ } = move c
+        std.sys.Net.close_quiet(move fd)
+    } }
+    // El motor repite sin daño lo que dejó a medias, y si siguiera vivo podría haber dos.
+    hijos.drain_with { move h => {
+        let Hijo { proceso, pidfd, asunto: _, hasta: _, avisado: _ } = move h
+        std.sys.Net.close_quiet(move pidfd)
+        proceso.abort()
+    } }
+    // Ya las cerró `cortar`.
+    pistas.drain_with { move p => {
+        let PistaViva { escritor, alineacion: _ } = move p
+        let _ = escritor.cerrar() catch { _ => 0u64 }
+    } }
+}

@@ -1,0 +1,39 @@
+namespace grabadora
+
+/// Lo que dice el título de la ventana cuando la llamada es de un sitio web o de una app conocida.
+priv const SERVICIOS: [(str, str); 12] = [
+    ("google meet", "Google Meet"), ("meet.google", "Google Meet"), ("meet - ", "Google Meet"), ("meet – ", "Google Meet"), ("meet: ", "Google Meet")
+    ("huddle", "Slack"), ("zoom meeting", "Zoom"), ("zoom workplace", "Zoom"), ("microsoft teams", "Teams"), ("jitsi", "Jitsi"), ("webex", "Webex"), ("discord", "Discord")
+]
+
+priv const APPS: [(str, str); 6] = [("zoom", "Zoom"), ("teams", "Teams"), ("slack", "Slack"), ("discord", "Discord"), ("vesktop", "Discord"), ("signal", "Signal")]
+
+@derive(std.Json)
+priv struct Ventana {
+    class: str = ""
+    title: str = ""
+}
+
+/// El nombre de la llamada que tiene la app `clave`, según las ventanas (`hyprctl clients -j`).
+pub fn nombre_llamada(ventanas: str, clave: str, app: str) -> str {
+    for (k, nombre) in APPS { if k == clave { return nombre.clone() } }
+    let lista = std.json.decode<Vec<Ventana>>(ventanas) catch { _ => [] }
+    for (texto, nombre) in SERVICIOS {
+        for v in lista {
+            let titulo = std.text.lower(v.title)
+            // «meet - » solo vale al principio: también puede acabar así una palabra cualquiera.
+            let coincide = if texto.starts_with("meet") && !texto.contains(".") { titulo.starts_with(texto) } else { titulo.contains(texto) }
+            if coincide && std.text.lower(v.class).contains(clave) { return nombre.clone() }
+        }
+    }
+    app.clone()
+}
+
+test "el nombre sale de la ventana de la app que llama" {
+    let v = "[{\"class\":\"chromium\",\"title\":\"Meet - abc-defg-hij - Chromium\",\"pid\":1},{\"class\":\"firefox\",\"title\":\"Zoom Meeting\"}]"
+    assert nombre_llamada(v, "chrom", "Chromium") == "Google Meet"
+    assert nombre_llamada(v, "firefox", "Firefox") == "Zoom"
+    assert nombre_llamada(v, "brave", "Brave") == "Brave"
+    assert nombre_llamada("[{\"class\":\"chromium\",\"title\":\"Dónde nos vemos: let's meet - blog\"}]", "chrom", "Chromium") == "Chromium"
+    assert nombre_llamada("roto", "chrom", "Chromium") == "Chromium" && nombre_llamada("", "slack", "WEBRTC") == "Slack"
+}

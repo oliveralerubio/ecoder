@@ -1,0 +1,34 @@
+namespace grabadora
+
+/// Lo que da la biblioteca de C de Linux y aún no tiene `std`. El programa la provee junto a `std.sys.Host`.
+pub extern service Linux {
+    fn pidfd_open(pid: i32, opciones: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
+    fn statvfs(ruta: std.ffi.CStr, mut datos: Disco) -> i32 fails { std.os.Errno } = "statvfs"
+    fn clock_gettime(reloj: i32, mut t: Hora) -> i32 fails { std.os.Errno } = "clock_gettime"
+}
+
+/// `struct statvfs` de glibc en 64 bits: 112 bytes.
+@repr(C)
+@derive(Copy)
+pub struct Disco { campos: [u64; 14] }
+
+@repr(C)
+@derive(Copy)
+pub struct Hora { s: i64, ns: i64 }
+
+/// Bytes libres para el usuario donde está `ruta`, o el máximo si no se sabe.
+priv fn disco_libre(ruta: str) -> u64 needs { Linux } {
+    let d = Disco { campos: [0; 14] }
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(ruta) catch { _ => return std.u64.MAX }
+        let _ = Linux.statvfs(c, mut d) catch { _ => return std.u64.MAX }
+    }
+    d.campos[1] * d.campos[4]
+}
+
+/// Milisegundos desde el arranque contando los que estuvo suspendido, o 0 si no se sabe.
+priv fn con_suspension_ms() -> u64 needs { Linux } {
+    let h = Hora { s: 0, ns: 0 }
+    let _ = Linux.clock_gettime(7, mut h) catch { _ => return 0 } // CLOCK_BOOTTIME
+    (h.s * 1000 + h.ns / 1_000_000).to_u64()
+}

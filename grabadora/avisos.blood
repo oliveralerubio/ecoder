@@ -1,0 +1,97 @@
+namespace grabadora
+
+/// Para qué se lanzó un proceso hijo: dice qué hacer cuando termina.
+@derive(Eq)
+priv enum Asunto {
+    Motor
+    /// «Grabando · …» de una reunión.
+    Inicio { id: str }
+    Pregunta { clave: str }
+    Lista { nota: str }
+    Falla { id: str }
+    /// No se espera nada de él.
+    Suelto
+}
+
+/// Un proceso hijo vivo. `pidfd` avisa al bucle cuando termina, así nunca hay que esperarlo.
+priv linear struct Hijo {
+    proceso: std.sys.IoChild
+    pidfd: std.os.Fd
+    asunto: Asunto
+    /// Cuándo se le pide que termine y, si ya se le pidió, cuándo se le mata.
+    hasta: u64
+    avisado: bool = false
+}
+
+priv const SEGUNDO: u64 = 1000
+priv const MINUTO: u64 = 60_000
+
+priv struct Aviso {
+    titulo: str
+    cuerpo: str = ""
+    botones: Vec<(str, str)>
+    /// Cuánto se ve. 0: hasta que se conteste, con el tope de `vida_ms`.
+    dura_ms: u64 = 0
+    vida_ms: u64
+}
+
+/// Los avisos se quedan esperando el botón, y el botón pulsado sale por la salida estándar.
+priv fn orden_aviso(a: Aviso) -> std.sys.Command {
+    let c = std.sys.command("notify-send")
+    for x in ["-a", "oido", "-i", "audio-input-microphone", "--wait"] { std.sys.arg(mut c, x) }
+    if a.dura_ms > 0 {
+        std.sys.arg(mut c, "-t")
+        std.sys.arg(mut c, "${a.dura_ms}")
+    } else {
+        std.sys.arg(mut c, "-u")
+        std.sys.arg(mut c, "critical")
+    }
+    for (clave, texto) in a.botones {
+        std.sys.arg(mut c, "-A")
+        std.sys.arg(mut c, "$clave=$texto")
+    }
+    std.sys.arg(mut c, "--")
+    std.sys.arg(mut c, a.titulo)
+    // El cuerpo admite marcas: un nombre o un error con «<» no debe serlo.
+    if !a.cuerpo.is_empty() { std.sys.arg(mut c, a.cuerpo.replace("&", "&amp;").replace("<", "&lt;")) }
+    c
+}
+
+priv fn con_nombre(antes: str, nombre: str) -> str { if nombre.is_empty() { antes.clone() } else { "$antes · $nombre" } }
+
+priv fn aviso_inicio(nombre: str) -> Aviso {
+    Aviso { titulo: con_nombre("Grabando", nombre), botones: [("descartar", "Descartar")], dura_ms: 20 * SEGUNDO, vida_ms: 25 * SEGUNDO }
+}
+
+priv fn aviso_pregunta(nombre: str) -> Aviso {
+    Aviso { titulo: "¿Grabo esta reunión?", cuerpo: nombre.clone(), botones: [("grabar", "Grabar"), ("no", "Ahora no")], vida_ms: 10 * MINUTO }
+}
+
+priv fn aviso_lista(titulo: str, nota: str) -> Aviso {
+    Aviso { titulo: con_nombre("Reunión lista", titulo), botones: if nota.is_empty() { [] } else { [("abrir", "Abrir nota")] }, dura_ms: 30 * SEGUNDO, vida_ms: MINUTO }
+}
+
+priv fn aviso_falla(paso: str, causa: str) -> Aviso {
+    Aviso { titulo: con_nombre("No pude $paso", causa), botones: [("reintentar", "Reintentar")], vida_ms: 60 * MINUTO }
+}
+
+priv fn aviso_texto(titulo: str, cuerpo: str) -> Aviso {
+    Aviso { titulo: titulo.clone(), cuerpo: cuerpo.clone(), botones: [], dura_ms: 20 * SEGUNDO, vida_ms: 25 * SEGUNDO }
+}
+
+/// Abre una nota en Obsidian, fuera del servicio: reiniciarlo no debe cerrar Obsidian.
+priv fn orden_abrir(nota: str) -> std.sys.Command {
+    let url = "obsidian://open?path="
+    std.enc.push_percent(mut url, nota, .Component)
+    let c = std.sys.command("setsid")
+    for x in ["-f", "systemd-run", "--user", "--scope", "--quiet", "xdg-open"] { std.sys.arg(mut c, x) }
+    std.sys.arg(mut c, url)
+    c
+}
+
+test "los avisos dicen lo que pide el spec" {
+    assert orden_aviso(aviso_inicio("Google Meet")).args == ["-a", "oido", "-i", "audio-input-microphone", "--wait", "-t", "20000", "-A", "descartar=Descartar", "--", "Grabando · Google Meet"]
+    assert aviso_inicio("").titulo == "Grabando" && aviso_falla("transcribir", "falta el modelo").titulo == "No pude transcribir · falta el modelo"
+    assert orden_aviso(aviso_pregunta("<b>")).args.contains("&lt;b>")
+    assert orden_abrir("/a b/ñ.md").args.contains("obsidian://open?path=%2Fa%20b%2F%C3%B1.md")
+}

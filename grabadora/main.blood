@@ -1,0 +1,17 @@
+namespace grabadora
+
+/// Para probar el servicio sin el programa `oido`: sin argumentos escucha; con uno, manda esa orden.
+pub fn main() -> u8 needs { std.sys.Host } {
+    let r = nucleo.Rutas.del_entorno()
+    provide { Linux } { try {
+        if std.sys.Env.arg(0) is .Some(orden) {
+            std.sys.Stdio.write_out("${std.json.encode(ordenar(r, orden)?)}\n") catch { _ => {} }
+        } else { servicio(r, nucleo.Config.cargar(r)?)? }
+        0
+    } catch {
+        ErrorServicio { causa } | nucleo.ErrorConfig { causa } => {
+            std.sys.Stdio.eprintln(causa)
+            1
+        }
+    } }
+}
