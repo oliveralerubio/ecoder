@@ -28,3 +28,6 @@ if [ ! -e vendor/huella.onnx ]; then
     ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b "$tmp/h.onnx"
   mv "$tmp/h.onnx" vendor/huella.onnx
 fi
+# Blood solo enlaza bibliotecas que estén dentro del paquete, y no acepta enlaces simbólicos: van como enlaces duros.
+mkdir -p asr/lib
+for b in transcribe sherpa-onnx-c-api onnxruntime ggml ggml-base; do ln -f "vendor/lib/lib$b.so" asr/lib/; done

@@ -1,0 +1,157 @@
+/// Prueba a mano con modelos, GPU y red reales. No se instala con `oido`.
+namespace asr.prueba
+
+priv const USO: str = "uso: prueba listar | descargar M | borrar M | voces WAV [cpu] | reunion WAV M | transcribir WAV M[,M…] IDIOMA [cpu] [término…]"
+
+/// WAV PCM16 de 16 kHz mono.
+priv fn leer_wav(ruta: str) -> Vec<f32> needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    let b = try { std.sys.Fs.read(ruta)? } catch { e => fail .Permanente("$e") }
+    let mal = nucleo.ErrorMotor.Permanente("$ruta no es un WAV PCM16 de 16 kHz mono")
+    if b.len() < 12 || b[0..4] != b"RIFF" || b[8..12] != b"WAVE" { fail mal }
+    let i: u64 = 12
+    let formato = false
+    while i + 8 <= b.len() {
+        let largo = le(b, i + 4, 4)
+        let cuerpo = i + 8
+        let fin = std.num.min(cuerpo + largo, b.len())
+        if b[i..i + 4] == b"fmt " && fin - cuerpo >= 16 {
+            formato = le(b, cuerpo, 2) == 1 && le(b, cuerpo + 2, 2) == 1 && le(b, cuerpo + 4, 4) == 16000 && le(b, cuerpo + 14, 2) == 16
+        }
+        if b[i..i + 4] == b"data" {
+            if !formato { fail mal }
+            let salida: Vec<f32> = Vec.with_capacity((fin - cuerpo) / 2)
+            let j = cuerpo
+            while j + 2 <= fin {
+                salida.push(le(b, j, 2).to_i16().to_f32() / 32768.0)
+                j += 2
+            }
+            return salida
+        }
+        i = cuerpo + largo + largo % 2
+    }
+    fail mal
+}
+
+priv fn le(b: Vec<u8>, i: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..n { v |= b[i + k].to_u64() << (8 * k) }
+    v
+}
+
+priv fn di(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") ?? () }
+priv fn ms(desde: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - desde) / 1000000 }
+
+priv fn listar(c: asr.Catalogo, r: nucleo.Rutas) needs { std.sys.Stdio, std.sys.Fs } {
+    for f in c.para_transcribir() {
+        let archivos: Vec<str> = []
+        for a in f.archivos {
+            let marca = if (asr.Eleccion { ficha: f.clone(), archivo: a.clone() }).instalado(r) { "*" } else { "" }
+            archivos.push("${a.cuantizacion}$marca ${a.bytes / 1000000} MB")
+        }
+        let tiempos = match f.tiempos { .Palabra => "palabra", .Segmento => "segmento", .Ninguno => "sin tiempos" }
+        di("${f.nombre} · ${f.licencia} · ${f.idiomas.len()} idiomas · $tiempos · vocabulario ${f.vocabulario} · ${std.text.join(archivos, ", ")}")
+    }
+}
+
+priv fn voces(rec: asr.Recursos, ruta: str, muestras: Vec<f32>, cpu: bool)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, asr.Transcribe, asr.Sherpa, asr.Memoria } fails { nucleo.ErrorMotor } {
+    let t0 = std.sys.Clock.now()
+    let turnos = asr.separar(asr.Ajustes { dir_lib: rec.lib.clone(), ruta: ruta.clone(), cpu }, muestras)?
+    di("separar: ${ms(t0)} ms, ${turnos.len()} turnos")
+    for t in turnos { di("  voz ${t.hablante} ${t.inicio_ms}-${t.fin_ms}") }
+    let t1 = std.sys.Clock.now()
+    let h = asr.Huellas.abrir(rec.huella)?
+    defer asr.Huellas.cerrar(h)
+    di("abrir huellas: ${ms(t1)} ms")
+    // Dos mitades de cada voz: las de la misma persona deben parecerse y las de otra no.
+    let huellas: Vec<(str, Vec<f32>)> = []
+    for quien in 1u32..=8 {
+        let suyas: Vec<Vec<f32>> = [[], []]
+        let n: u64 = 0
+        for t in turnos {
+            if t.hablante != quien || t.fin_ms - t.inicio_ms < 1500 { continue }
+            let hasta = std.num.min(t.fin_ms * 16, muestras.len())
+            for i in t.inicio_ms * 16..hasta { suyas[n % 2].push(muestras[i]) }
+            n += 1
+        }
+        for k in 0u64..2 {
+            if suyas[k].len() < 48000 { continue }
+            let t2 = std.sys.Clock.now()
+            let v = h.huella(suyas[k])?
+            di("huella voz $quien mitad ${k + 1}: ${suyas[k].len() / 16000} s de voz, ${v.len()} números, ${ms(t2)} ms")
+            huellas.push(("$quien.${k + 1}", move v))
+        }
+    }
+    for i in 0..huellas.len() {
+        for j in i + 1..huellas.len() {
+            let p: f32 = 0.0
+            for k in 0..huellas[i].1.len() { p += huellas[i].1[k] * huellas[j].1[k] }
+            di("parecido ${huellas[i].0} con ${huellas[j].0}: ${(p * 100.0).to_i64()} %")
+        }
+    }
+}
+
+priv fn transcribir(a: asr.Ajustes, muestras: Vec<f32>, idioma: str, vocabulario: Vec<str>)
+    needs { std.sys.Stdio, std.sys.Clock, asr.Transcribe, asr.Memoria } fails { nucleo.ErrorMotor } {
+    let t0 = std.sys.Clock.now()
+    provide { asr.Local(a) } {
+        di("cargar: ${ms(t0)} ms")
+        let o = nucleo.Opciones { modelo: "", idioma: idioma.clone(), vocabulario: vocabulario.clone() }
+        let palabras: Vec<nucleo.Palabra> = []
+        for vuelta in 1u64..=2 {
+            let t1 = std.sys.Clock.now()
+            palabras = nucleo.Transcriptor.transcribir(muestras, o)?
+            di("transcribir (vuelta $vuelta): ${ms(t1)} ms, ${palabras.len()} palabras")
+        }
+        for p in palabras { di("  ${p.inicio_ms}-${p.fin_ms} ${p.texto}") }
+    }
+}
+
+priv fn correr(args: Vec<str>) needs { std.sys.Host, asr.Nativo } fails { nucleo.ErrorMotor } {
+    let r = nucleo.Rutas.del_entorno()
+    let rec = asr.Recursos.del_entorno()
+    let t0 = std.sys.Clock.now()
+    let c = asr.Catalogo.leer(rec.catalogo)?
+    di("catálogo: ${c.fichas.len()} modelos en ${ms(t0)} ms")
+    match args[0] {
+        "listar" => listar(c, r)
+        "descargar" if args.len() == 2 => {
+            let e = c.elegir(args[1])?
+            asr.descargar(e, r, { hecho, total => std.sys.Stdio.eprintln("${hecho / 1000000} de ${total / 1000000} MB") })?
+            di("listo: ${e.ruta(r)} en ${ms(t0)} ms")
+        }
+        "borrar" if args.len() == 2 => asr.borrar(c.elegir(args[1])?, r, nucleo.Config.por_defecto().modelo)?
+        "voces" if args.len() >= 2 => {
+            let ruta = c.elegir(asr.MODELO_SEPARAR)?.ruta(r)
+            voces(rec, ruta, leer_wav(args[1])?, args.len() > 2 && args[2] == "cpu")?
+        }
+        "transcribir" if args.len() >= 4 => {
+            let cpu = args.len() > 4 && args[4] == "cpu"
+            let muestras = leer_wav(args[1])?
+            for m in args[2].split(",") {
+                di("== $m")
+                let a = asr.Ajustes { dir_lib: rec.lib.clone(), ruta: c.elegir(m)?.ruta(r), cpu }
+                transcribir(a, muestras, args[3], args.slice(if cpu { 5 } else { 4 }, args.len()))?
+            }
+        }
+        "reunion" if args.len() == 3 => {
+            let muestras = leer_wav(args[1])?
+            voces(rec, c.elegir(asr.MODELO_SEPARAR)?.ruta(r), muestras, false)?
+            transcribir(asr.Ajustes { dir_lib: rec.lib.clone(), ruta: c.elegir(args[2])?.ruta(r) }, muestras, "auto", [])?
+        }
+        _ => fail .Permanente(USO)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, asr.Nativo } {
+        let args = std.os.args()
+        if args.is_empty() { std.sys.Stdio.eprintln(USO); return 2 }
+        let codigo: u8 = try { correr(args)?; 0 } catch {
+            nucleo.ErrorMotor.Temporal { causa, esperar_ms } => { std.sys.Stdio.eprintln("temporal (esperar $esperar_ms ms): $causa"); 75 }
+            nucleo.ErrorMotor.Permanente { causa } => { std.sys.Stdio.eprintln("error: $causa"); 1 }
+        }
+        asr.salir(codigo)
+        codigo
+    }
+}

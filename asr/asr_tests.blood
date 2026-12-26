@@ -1,0 +1,93 @@
+namespace asr
+
+/// `seg` segundos de tono (o de silencio si `amplitud` es 0).
+priv fn sonido(mut v: Vec<f32>, seg: f64, amplitud: f32) {
+    for i in 0..(seg * 16000.0).to_u64() { v.push(if i / 20 % 2 == 0 { amplitud } else { 0.0 - amplitud }) }
+}
+
+test "el silencio y el ruido muy bajo no son voz" {
+    let v: Vec<f32> = []
+    assert trozos_de_voz(v).is_empty()
+    sonido(mut v, 5.0, 0.0)
+    sonido(mut v, 5.0, 0.0008)
+    assert trozos_de_voz(v).is_empty()
+}
+
+test "una pausa corta no separa la voz y una larga sí" {
+    let v: Vec<f32> = []
+    sonido(mut v, 1.0, 0.0)
+    sonido(mut v, 1.0, 0.1)
+    sonido(mut v, 0.3, 0.0)
+    sonido(mut v, 1.0, 0.1)
+    sonido(mut v, 2.0, 0.0)
+    sonido(mut v, 1.0, 0.1)
+    let t = trozos_de_voz(v)
+    assert t.len() == 2
+    assert t[0].desde < 16000 && t[0].desde > 10000 && t[0].hasta > 52800 && t[0].hasta < 60000
+    assert t[1].hasta == v.len()
+}
+
+test "partir corta en el silencio, sin huecos y sin pasarse" {
+    let v: Vec<f32> = []
+    sonido(mut v, 25.0, 0.1)
+    sonido(mut v, 1.0, 0.0)
+    sonido(mut v, 40.0, 0.1)
+    let t = partir(v, Trozo { desde: 0, hasta: v.len() }, TROZO_CORTO)
+    assert t[0].hasta > 25 * HZ && t[0].hasta < 26 * HZ
+    let antes: u64 = 0
+    for x in t {
+        assert x.desde == antes && x.hasta > x.desde && x.hasta - x.desde <= TROZO_CORTO
+        antes = x.hasta
+    }
+    assert antes == v.len()
+}
+
+test "un nombre no puede salir de su carpeta" {
+    assert nombre_seguro("cohere-transcribe-2.0-Q8_0.gguf")
+    assert !nombre_seguro("..") && !nombre_seguro("a/b") && !nombre_seguro("") && !nombre_seguro("a b")
+    assert repo_seguro("dueño/x") == false && repo_seguro("a/b") && !repo_seguro("a/../b") && !repo_seguro("a")
+}
+
+priv fn catalogo_prueba() -> Catalogo {
+    let archivos: Vec<Archivo> = [Archivo { cuantizacion: "Q4_K_M", nombre: "m-Q4_K_M.gguf", bytes: 4 }, Archivo { cuantizacion: "Q8_0", nombre: "m-Q8_0.gguf", bytes: 8 }]
+    Catalogo { fichas: [Ficha {
+        nombre: "m", titulo: "M", familia: "whisper", repo: "a/m-gguf", licencia: "MIT", idiomas: ["es"], detecta_idioma: true
+        transcribe: true, tiempos: .Segmento, vocabulario: true, archivos
+    }] }
+}
+
+priv fn falla(c: Catalogo, pedido: str) -> bool { (try c.elegir(pedido)) is .Err(_) }
+
+test "se elige Q8_0 salvo que se pida otra" {
+    let c = catalogo_prueba()
+    assert c.elegir("m")?.archivo.nombre == "m-Q8_0.gguf"
+    assert c.elegir("m/Q4_K_M")?.archivo.bytes == 4
+    assert falla(c, "m/Q9") && falla(c, "../m") && falla(c, "m/Q8_0/x") && falla(c, "")
+}
+
+test "borrar respeta el modelo en uso" {
+    provide { std.sys.MemFs } {
+        let r = nucleo.Rutas { datos: "/d", config: "/c", ejecucion: "/x" }
+        let e = catalogo_prueba().elegir("m")?
+        nucleo.carpeta_privada(e.carpeta(r))?
+        nucleo.guardar(e.ruta(r), "12345678")?
+        assert e.instalado(r)
+        assert (try borrar(e, r, "m/Q4_K_M")) is .Err(_)
+        assert e.instalado(r)
+        borrar(e, r, "otro")?
+        assert !e.instalado(r)
+    }
+}
+
+const SHA: str = "325b9c7997cd1eff81ef709d55766565e71be696130cc3a3d444713798706834"
+const COMMIT: str = "1bd61cda36bbd22c88fc5a33842498a6e1d30f45"
+
+test "el origen sale de la respuesta de Hugging Face" {
+    let json = r#"{"sha":"COMMIT","siblings":[{"rfilename":"README.md","size":3},{"rfilename":"m.gguf","size":8,"lfs":{"sha256":"SUMA","size":8}}]}"#
+    let bueno = json.replace("COMMIT", COMMIT).replace("SUMA", SHA)
+    let o = interpretar_origen(bueno, "a/m", "m.gguf")?
+    assert o.commit == COMMIT && o.sha256 == SHA && o.bytes == 8
+    assert (try interpretar_origen(bueno, "a/m", "README.md")) is .Err(_)
+    assert (try interpretar_origen(json, "a/m", "m.gguf")) is .Err(_)
+    assert (try interpretar_origen("<html>", "a/m", "m.gguf")) is .Err(_)
+}

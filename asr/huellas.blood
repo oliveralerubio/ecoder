@@ -1,0 +1,36 @@
+namespace asr
+
+/// El modelo que resume una voz en números. Corre en la CPU.
+pub struct Huellas { priv extractor: std.ffi.Ptr<ExtractorC>, priv dimension: u64 }
+
+pub fn Huellas.abrir(ruta: str) -> Huellas needs { Sherpa, std.sys.Fs } fails { nucleo.ErrorMotor } {
+    // La biblioteca termina el proceso si el archivo no existe.
+    if !(std.sys.Fs.exists(ruta) ?? false) { fail permanente("falta el modelo de huellas de voz: $ruta") }
+    provide { std.mem.Arena } {
+        let modelo = try { std.ffi.CStr.from_str(ruta)? } catch { std.Malformed { .. } => fail permanente("ruta de modelo no válida") }
+        let creado = Sherpa.crear(AjustesHuellaC { model: modelo.as_ptr(), num_threads: 2, debug: 0, provider: c"cpu".as_ptr() })
+        let .Some(e) = creado else { fail permanente("no se pudo cargar el modelo de huellas de voz: $ruta") }
+        Huellas { extractor: e, dimension: Sherpa.dimension(e).to_u64() }
+    }
+}
+
+pub fn Huellas.cerrar(h: Huellas) needs { Sherpa } { Sherpa.soltar(h.extractor) }
+
+/// La huella de una sola voz, con longitud 1: el producto de dos huellas es su parecido.
+pub fn Huellas.huella(h: Huellas, muestras: [f32]) -> Vec<f32> needs { Sherpa, Memoria } fails { nucleo.ErrorMotor } {
+    let .Some(f) = Sherpa.flujo(h.extractor) else { fail permanente("no se pudo calcular la huella de voz") }
+    defer Sherpa.soltar_flujo(f)
+    Sherpa.aceptar(f, HZ.to_i32(), muestras, muestras.len().to_i32())
+    Sherpa.terminar(f)
+    if Sherpa.listo(h.extractor, f) == 0 { fail permanente("hay muy poca voz para una huella") }
+    let .Some(p) = Sherpa.calcular(h.extractor, f) else { fail permanente("no se pudo calcular la huella de voz") }
+    defer Sherpa.soltar_huella(p)
+    let v: Vec<f32> = Vec.filled(h.dimension, 0.0)
+    Memoria.traer_numeros(mut v, p, std.ffi.CSize.from_u64(h.dimension * 4))
+    let suma: f64 = 0.0
+    for x in v { suma += x.to_f64() * x.to_f64() }
+    if !(suma > 0.0) { fail permanente("la huella de voz salió vacía") }
+    let largo = std.f64.sqrt(suma).to_f32()
+    for x in mut v { x = x / largo }
+    v
+}

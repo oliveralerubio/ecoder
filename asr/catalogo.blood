@@ -1,0 +1,165 @@
+namespace asr
+
+/// La cuantización que se usa si no se pide otra.
+pub const CUANTIZACION: str = "Q8_0"
+/// El modelo que separa voces. No transcribe y no se borra.
+pub const MODELO_SEPARAR: str = "Nemotron-3-Diarization"
+
+/// Las bibliotecas y los datos que se instalan con `oido`.
+pub struct Recursos {
+    pub lib: str
+    pub catalogo: str
+    pub huella: str
+}
+
+/// `OIDO_LIB` o la carpeta `lib` junto al ejecutable. `catalog.db` y `huella.onnx` van al lado de `lib`.
+pub fn Recursos.del_entorno() -> Recursos needs { std.sys.Env, std.sys.Process } {
+    let propio = try { std.path.parent(std.sys.Process.self_path()?)? } catch { std.sys.IoError { .. } | std.NotFound { .. } => "." }
+    let lib = std.sys.Env.var("OIDO_LIB") ?? "$propio/lib"
+    let datos = std.path.normalize("$lib/..")
+    Recursos { lib, catalogo: "$datos/catalog.db", huella: "$datos/huella.onnx" }
+}
+
+/// Lo más fino que un modelo sabe situar en el tiempo.
+@derive(Copy, Eq)
+pub enum Tiempos { Palabra, Segmento, Ninguno }
+
+pub struct Archivo {
+    pub cuantizacion: str
+    pub nombre: str
+    pub bytes: u64
+}
+
+/// Un modelo del catálogo de transcribe.cpp.
+pub struct Ficha {
+    /// El nombre con el que se pide: `cohere-transcribe-2.0`.
+    pub nombre: str
+    pub titulo: str
+    pub familia: str
+    pub repo: str
+    pub licencia: str
+    pub idiomas: Vec<str>
+    pub detecta_idioma: bool
+    pub transcribe: bool
+    pub tiempos: Tiempos
+    pub vocabulario: bool
+    pub archivos: Vec<Archivo>
+}
+
+pub struct Catalogo { pub fichas: Vec<Ficha> }
+
+/// Un modelo con su cuantización ya elegida.
+pub struct Eleccion { pub ficha: Ficha, pub archivo: Archivo }
+
+/// Un nombre que sirve de carpeta o de archivo sin salir de donde se ponga.
+priv fn nombre_seguro(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 || s.starts_with(".") { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+/// `dueño/repo` de Hugging Face.
+priv fn repo_seguro(s: str) -> bool {
+    let partes = s.split("/")
+    partes.len() == 2 && nombre_seguro(partes[0]) && nombre_seguro(partes[1])
+}
+
+/// El catálogo no lo dice: sale de la tabla de `docs/prompting.md` de transcribe.cpp 0.6.0.
+priv fn admite_vocabulario(familia: str, nombre: str) -> bool {
+    match familia {
+        "whisper" | "qwen3_asr" | "granite_speech" | "funasr_nano" | "moss" => true
+        "parakeet" => !nombre.starts_with("parakeet-ctc-")
+        _ => false
+    }
+}
+
+priv fn celda(r: bsqlite.RowSet, fila: u64, col: u64) -> str {
+    let .Some(v) = r.cell(fila, col) else { return "" }
+    match v.as_str() { .Some(s) => s.clone(), .None => "" }
+}
+
+priv fn numero(r: bsqlite.RowSet, fila: u64, col: u64) -> u64 {
+    let .Some(v) = r.cell(fila, col) else { return 0 }
+    match v.as_i64() { .Some(n) if n > 0 => n.to_u64(), _ => 0 }
+}
+
+/// Lee `catalog.db`. Se saltan las fichas con nombres que no sirven de carpeta.
+pub fn Catalogo.leer(ruta: str) -> Catalogo needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    try { leer_db(ruta)? } catch { _ => fail permanente("no se pudo leer el catálogo de modelos $ruta") }
+}
+
+priv fn leer_db(ruta: str) -> Catalogo needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(ruta)?
+    defer bsqlite.Database.close(move db)
+    let fichas: Vec<Ficha> = []
+    let sitio: Map<str, u64> = Map.new()
+    let m = db.query("SELECT variant, display_name, family, published_repo, license_display FROM models ORDER BY variant")?
+    for i in 0..m.len() {
+        let nombre = celda(m, i, 0)
+        let repo = celda(m, i, 3)
+        if !nombre_seguro(nombre) || !repo_seguro(repo) { continue }
+        let familia = celda(m, i, 2)
+        sitio.insert(nombre.clone(), fichas.len())
+        fichas.push(Ficha {
+            titulo: celda(m, i, 1), repo, licencia: celda(m, i, 4), idiomas: [], detecta_idioma: false, transcribe: false
+            tiempos: .Ninguno, vocabulario: admite_vocabulario(familia, nombre), archivos: [], nombre, familia
+        })
+    }
+    let l = db.query("SELECT variant, lang FROM model_languages ORDER BY variant, lang")?
+    for i in 0..l.len() { if sitio.lookup(celda(l, i, 0)) is .Some(k) { fichas[k].idiomas.push(celda(l, i, 1)) } }
+    let c = db.query("SELECT variant, capability, details_json FROM capabilities WHERE supported = 1")?
+    for i in 0..c.len() {
+        let .Some(k) = sitio.lookup(celda(c, i, 0)) else { continue }
+        match celda(c, i, 1) {
+            "transcribe" => fichas[k].transcribe = true
+            "lang_detect" => fichas[k].detecta_idioma = true
+            "timestamps" => {
+                let detalle = celda(c, i, 2)
+                fichas[k].tiempos = if detalle.contains("\"word\"") || detalle.contains("\"token\"") { .Palabra } else { .Segmento }
+            }
+            _ => {}
+        }
+    }
+    let d = db.query("SELECT variant, quant, filename, size_bytes FROM downloads ORDER BY size_bytes")?
+    for i in 0..d.len() {
+        let nombre = celda(d, i, 2)
+        if !nombre_seguro(nombre) || !nombre.ends_with(".gguf") { continue }
+        if sitio.lookup(celda(d, i, 0)) is .Some(k) {
+            fichas[k].archivos.push(Archivo { cuantizacion: celda(d, i, 1), nombre, bytes: numero(d, i, 3) })
+        }
+    }
+    Catalogo { fichas }
+}
+
+/// Los que sirven en `[transcripcion] modelo`.
+pub fn Catalogo.para_transcribir(c: Catalogo) -> Vec<Ficha> { c.fichas.filter { f => f.transcribe && !f.archivos.is_empty() } }
+
+/// Interpreta `modelo` o `modelo/cuantización`. Solo vale lo que está en el catálogo.
+pub fn Catalogo.elegir(c: Catalogo, pedido: str) -> Eleccion fails { nucleo.ErrorMotor } {
+    let partes = pedido.split("/")
+    let cuantizacion = if partes.len() > 1 { partes[1].clone() } else { CUANTIZACION }
+    for f in c.fichas {
+        if partes.len() > 2 || f.nombre != partes[0] { continue }
+        let hay: Vec<str> = []
+        for a in f.archivos {
+            if a.cuantizacion == cuantizacion { return Eleccion { ficha: f.clone(), archivo: a.clone() } }
+            hay.push(a.cuantizacion.clone())
+        }
+        fail permanente("${f.nombre} no tiene la cuantización $cuantizacion; hay ${std.text.join(hay, ", ")}")
+    }
+    fail permanente("no hay ningún modelo «$pedido» en el catálogo")
+}
+
+pub fn Eleccion.carpeta(e: Eleccion, r: nucleo.Rutas) -> str { "${r.modelos()}/${e.ficha.nombre}" }
+pub fn Eleccion.ruta(e: Eleccion, r: nucleo.Rutas) -> str { "${e.carpeta(r)}/${e.archivo.nombre}" }
+
+/// Está en el disco y pesa lo que dice el catálogo. Solo llega a su sitio tras comprobar su SHA-256.
+pub fn Eleccion.instalado(e: Eleccion, r: nucleo.Rutas) -> bool needs { std.sys.Fs } { pesa(e.ruta(r)) == .Some(e.archivo.bytes) }
+
+priv fn pesa(ruta: str) -> Option<u64> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat(ruta)?.len) } catch { std.sys.IoError { .. } => .None }
+}

@@ -1,0 +1,174 @@
+namespace asr
+
+/// De dónde salió un archivo. Se guarda a su lado y fija el commit: una descarga cortada sigue con el mismo.
+@derive(std.Json, Eq)
+pub struct Origen {
+    pub repo: str
+    pub commit: str
+    pub archivo: str
+    pub bytes: u64
+    pub sha256: str
+}
+
+priv const HF: str = "https://huggingface.co"
+priv const RESERVA: u64 = 500000000
+priv const MEDIO_SEGUNDO: u64 = 500000000
+
+priv fn hexadecimal(s: str, largo: u64) -> bool {
+    if s.len() != largo { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn temporal(causa: str) -> nucleo.ErrorMotor { nucleo.ErrorMotor.Temporal { causa: causa.clone(), esperar_ms: 60000 } }
+
+/// Saca de la respuesta de Hugging Face el commit, el tamaño y el SHA-256 de `archivo`.
+priv fn interpretar_origen(json: str, repo: str, archivo: str) -> Origen fails { nucleo.ErrorMotor } {
+    let raiz = try { std.json.Value.parse(json)? } catch { std.json.Bad { .. } => fail temporal("Hugging Face respondió algo que no se entiende") }
+    let commit = texto_en(raiz, "sha")
+    if raiz.get_view("siblings") is .Some(lista) {
+        for i in 0..lista.len() {
+            let .Some(a) = lista.at_view(i) else { break }
+            if texto_en(a, "rfilename") != archivo { continue }
+            let .Some(lfs) = a.get_view("lfs") else { break }
+            let sha256 = texto_en(lfs, "sha256")
+            let bytes: u64 = if lfs.get_view("size") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+            if bytes == 0 || !hexadecimal(sha256, 64) || !hexadecimal(commit, 40) { break }
+            return Origen { repo: repo.clone(), commit, archivo: archivo.clone(), bytes, sha256 }
+        }
+    }
+    fail permanente("Hugging Face no tiene $archivo en $repo")
+}
+
+priv fn texto_en(v: std.json.Value, clave: str) -> str {
+    let .Some(x) = v.get_view(clave) else { return "" }
+    x.as_str() ?? ""
+}
+
+priv fn curl(args: Vec<str>) -> std.sys.Command {
+    let c = std.sys.command("curl")
+    for a in ["-q", "-sSfL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "60"] { std.sys.arg(mut c, a) }
+    for a in args { std.sys.arg(mut c, a) }
+    c
+}
+
+/// Un 4xx no se arregla repitiendo, salvo 408 y 429. Lo demás es la red.
+priv fn error_curl(archivo: str, salida: std.sys.Output) -> nucleo.ErrorMotor {
+    let motivo = salida.stderr.trim()
+    let definitivo = salida.status is .Code(22) && motivo.contains(" 4") && !motivo.contains("408") && !motivo.contains("429")
+    let causa = "no se pudo descargar $archivo: $motivo"
+    if definitivo { permanente(causa) } else { temporal(causa) }
+}
+
+priv fn bien(s: std.sys.Output) -> bool { s.status is .Code(0) }
+
+priv fn ejecutar(c: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { nucleo.ErrorMotor } {
+    try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { .. } => fail permanente("falta el programa ${c.program}") }
+}
+
+priv fn resolver(e: Eleccion) -> Origen needs { std.sys.Process } fails { nucleo.ErrorMotor } {
+    let s = ejecutar(curl(["--max-time", "60", "$HF/api/models/${e.ficha.repo}/revision/main?blobs=true"]))?
+    if !bien(s) { fail error_curl(e.archivo.nombre, s) }
+    interpretar_origen(s.stdout, e.ficha.repo, e.archivo.nombre)?
+}
+
+priv fn libre(dir: str) -> u64 needs { std.sys.Process } fails { nucleo.ErrorMotor } {
+    let c = std.sys.command("df")
+    for a in ["-B1", "--output=avail", dir.clone()] { std.sys.arg(mut c, a) }
+    let lineas = ejecutar(c)?.stdout.trim().lines()
+    if lineas.is_empty() { fail permanente("no se pudo saber cuánto disco queda en $dir") }
+    std.num.parse_u64(lineas[lineas.len() - 1].trim()) catch { _ => fail permanente("no se pudo saber cuánto disco queda en $dir") }
+}
+
+priv fn sha256_de(ruta: str) -> str needs { std.sys.Process } fails { nucleo.ErrorMotor } {
+    let c = std.sys.command("sha256sum")
+    std.sys.arg(mut c, "--")
+    std.sys.arg(mut c, ruta)
+    let s = ejecutar(c)?.stdout
+    if s.len() < 64 { fail permanente("no se pudo comprobar $ruta") }
+    s[0..64].clone()
+}
+
+priv fn disco(e: std.sys.IoError) -> nucleo.ErrorMotor { permanente("${e.path}: ${std.sys.IoKind.message(e.kind)}") }
+
+/// Descarga un modelo a su carpeta; si ya está, no hace nada. Una descarga cortada continúa donde iba.
+/// Solo queda en su sitio si coinciden el tamaño y el SHA-256. `progreso` recibe bytes bajados y totales, dos veces por segundo.
+pub fn descargar(e: Eleccion, r: nucleo.Rutas, progreso: (u64, u64) -> ()) needs { std.sys.Fs, std.sys.Process } fails { nucleo.ErrorMotor } {
+    if e.instalado(r) { return }
+    let dir = e.carpeta(r)
+    try { nucleo.carpeta_privada(dir)? } catch { d => fail permanente(d.causa) }
+    let candado = try { std.sys.Fs.try_lock_path("$dir/descarga")? } catch { d => fail disco(d) }
+    let .Some(mio) = candado else { fail permanente("${e.ficha.nombre} ya se está descargando") }
+    defer std.sys.Fs.Lock.release(move mio)
+    let final = e.ruta(r)
+    let parte = "$final.parte"
+    let o = origen(e, final, parte)?
+    bajar(o, parte, dir, progreso)?
+    if sha256_de(parte)? != o.sha256 {
+        try { std.sys.Fs.remove(parte)? } catch { d => fail disco(d) }
+        fail permanente("${o.archivo} llegó alterado: su SHA-256 no coincide. Se borró; vuelve a descargarlo")
+    }
+    try { std.sys.Fs.rename(parte, final)? } catch { d => fail disco(d) }
+}
+
+/// El origen guardado manda mientras haya algo a medio bajar.
+priv fn origen(e: Eleccion, final: str, parte: str) -> Origen needs { std.sys.Fs, std.sys.Process } fails { nucleo.ErrorMotor } {
+    let ficha = "$final.json"
+    if pesa(parte) is .Some(_) {
+        let guardado: Option<Origen> = try { .Some(std.json.decode(nucleo.leer(ficha)?)?) } catch {
+            nucleo.ErrorDisco { .. } => .None
+            std.json.Bad { .. } => .None
+        }
+        if guardado is .Some(o) && o.repo == e.ficha.repo && o.archivo == e.archivo.nombre && hexadecimal(o.commit, 40) && hexadecimal(o.sha256, 64) { return o.clone() }
+        try { std.sys.Fs.remove(parte)? } catch { d => fail disco(d) }
+    }
+    let nuevo = resolver(e)?
+    try { nucleo.guardar(ficha, std.json.encode(nuevo))? } catch { d => fail permanente(d.causa) }
+    nuevo
+}
+
+priv fn bajar(o: Origen, parte: str, dir: str, progreso: (u64, u64) -> ()) needs { std.sys.Fs, std.sys.Process } fails { nucleo.ErrorMotor } {
+    let intentos: u64 = 0
+    loop {
+        let tengo = pesa(parte) ?? 0
+        if tengo == o.bytes { break }
+        if tengo > o.bytes {
+            try { std.sys.Fs.remove(parte)? } catch { d => fail disco(d) }
+            continue
+        }
+        let falta = o.bytes - tengo
+        if libre(dir)? < falta + RESERVA { fail permanente("no hay disco para ${o.archivo}: faltan por bajar ${falta / 1000000} MB en $dir") }
+        let c = curl(["-C", "-", "-o", parte.clone(), "$HF/${o.repo}/resolve/${o.commit}/${o.archivo}"])
+        let s = try { seguir(c, parte, o.bytes, progreso)? } catch { std.sys.IoError { .. } => fail permanente("no se pudo ejecutar curl") }
+        progreso(pesa(parte) ?? 0, o.bytes)
+        if bien(s) {
+            // curl terminó bien y aun así falta o sobra: no es el archivo de ese commit.
+            if pesa(parte) != .Some(o.bytes) {
+                try { std.sys.Fs.remove(parte)? } catch { d => fail disco(d) }
+                fail permanente("${o.archivo} no pesa lo que dice Hugging Face. Se borró; vuelve a descargarlo")
+            }
+            break
+        }
+        intentos += 1
+        let fallo = error_curl(o.archivo, s)
+        if intentos == 5 || fallo is .Permanente(_) { fail fallo }
+    }
+}
+
+priv fn seguir(c: std.sys.Command, parte: str, total: u64, progreso: (u64, u64) -> ()) -> std.sys.Output
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let hijo = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, ..std.sys.SpawnOptions.piped() })?
+    while (try hijo.wait_within(MEDIO_SEGUNDO)) is .Ok(.None) { progreso(pesa(parte) ?? 0, total) }
+    std.sys.IoChild.close(move hijo)?
+}
+
+/// Borra todas las cuantizaciones de un modelo. `en_uso` es `Config.modelo`.
+pub fn borrar(e: Eleccion, r: nucleo.Rutas, en_uso: str) needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    let nombre = e.ficha.nombre
+    if en_uso.split("/")[0] == nombre || nombre == MODELO_SEPARAR { fail permanente("$nombre está en uso: elige otro modelo antes de borrarlo") }
+    if !(std.sys.Fs.exists(e.carpeta(r)) ?? false) { fail permanente("$nombre no está descargado") }
+    try { std.sys.Fs.remove_tree(e.carpeta(r))? } catch { d => fail disco(d) }
+}

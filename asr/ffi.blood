@@ -1,0 +1,197 @@
+namespace asr
+
+/// Objetos de C: solo se guarda su dirección. Los textos y los punteros dentro de registros van como `u64` (0 es NULL):
+/// Blood no deja que C escriba un `Ptr`, y leerlo pediría `std.Unsafe`.
+@repr(C) @derive(Copy)
+pub struct ModeloC { priv _nada: u8 }
+@repr(C) @derive(Copy)
+pub struct SesionC { priv _nada: u8 }
+@repr(C) @derive(Copy)
+pub struct SeparadorC { priv _nada: u8 }
+@repr(C) @derive(Copy)
+pub struct ExtractorC { priv _nada: u8 }
+@repr(C) @derive(Copy)
+pub struct FlujoC { priv _nada: u8 }
+
+@repr(C) @derive(Copy)
+pub struct CargaC {
+    struct_size: u64
+    backend: i32
+    device: u64
+    no_mmap: bool
+    metadata_only: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct AjustesSesionC {
+    struct_size: u64
+    n_threads: i32
+    kv_type: i32
+    n_ctx: i32
+}
+
+@repr(C)
+pub struct CorridaC {
+    struct_size: u64
+    task: i32
+    timestamps: i32
+    pnc: i32
+    itn: i32
+    diarize: i32
+    language: u64
+    target_language: u64
+    keep_special_tags: bool
+    family: u64
+    spec_k_drafts: i32
+    vocabulary: u64
+    n_vocabulary: i32
+    prompt: u64
+    prefix: u64
+    transcript_style: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct CapacidadesC {
+    struct_size: u64
+    native_sample_rate: i32
+    n_languages: i32
+    languages: u64
+    max_timestamp_kind: i32
+    supports_language_detect: bool
+    supports_translate: bool
+    supports_streaming: bool
+    supports_spec_decode: bool
+    max_audio_ms: i64
+    n_translate_target_languages: i32
+    translate_target_languages: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct SegmentoC {
+    struct_size: u64
+    t0_ms: i64
+    t1_ms: i64
+    first_word: i32
+    n_words: i32
+    first_token: i32
+    n_tokens: i32
+    text: u64
+    speaker_id: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct PalabraC {
+    struct_size: u64
+    t0_ms: i64
+    t1_ms: i64
+    seg_index: i32
+    first_token: i32
+    n_tokens: i32
+    text: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct TurnoC {
+    struct_size: u64
+    t0_ms: i64
+    t1_ms: i64
+    speaker_id: i32
+    p: f32
+}
+
+@repr(C) @derive(Copy)
+pub struct AjustesSeparadorC {
+    struct_size: u64
+    n_threads: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct SeparacionC {
+    struct_size: u64
+    family: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct AjustesHuellaC {
+    model: u64
+    num_threads: i32
+    debug: i32
+    provider: u64
+}
+
+/// transcribe.cpp 0.6.0 (`transcribe.h` y `transcribe/diarize.h`).
+pub extern service Transcribe {
+    priv fn tamano(cual: i32) -> std.ffi.CSize = "transcribe_abi_struct_size";
+    priv fn version() -> u64 = "transcribe_version";
+    priv fn estado(codigo: i32) -> u64 = "transcribe_status_string";
+    priv fn registro(cb: u64, datos: u64) = "transcribe_log_set";
+    priv fn iniciar_backends(dir: std.ffi.CStr) -> i32 = "transcribe_init_backends";
+    priv fn hay_backend(cual: i32) -> bool = "transcribe_backend_available";
+    priv fn carga_init(mut p: CargaC) = "transcribe_model_load_params_init";
+    priv fn cargar(ruta: std.ffi.CStr, p: CargaC, mut salida: Option<std.ffi.Ptr<ModeloC>>) -> i32 = "transcribe_model_load_file";
+    priv fn soltar_modelo(m: std.ffi.Ptr<ModeloC>) = "transcribe_model_free";
+    priv fn backend(m: std.ffi.Ptr<ModeloC>) -> u64 = "transcribe_model_backend";
+    priv fn admite(m: std.ffi.Ptr<ModeloC>, funcion: i32) -> bool = "transcribe_model_supports";
+    priv fn capacidades_init(mut c: CapacidadesC) = "transcribe_capabilities_init";
+    priv fn capacidades(m: std.ffi.Ptr<ModeloC>, mut c: CapacidadesC) -> i32 = "transcribe_model_get_capabilities";
+    priv fn sesion_init(mut p: AjustesSesionC) = "transcribe_session_params_init";
+    priv fn sesion(m: std.ffi.Ptr<ModeloC>, p: AjustesSesionC, mut salida: Option<std.ffi.Ptr<SesionC>>) -> i32 = "transcribe_session_init";
+    priv fn soltar_sesion(s: std.ffi.Ptr<SesionC>) = "transcribe_session_free";
+    priv fn corrida_init(mut p: CorridaC) = "transcribe_run_params_init";
+    priv fn correr(s: std.ffi.Ptr<SesionC>, @ptr pcm: [f32], n: i32, p: CorridaC) -> i32 = "transcribe_run";
+    priv fn texto_completo(s: std.ffi.Ptr<SesionC>) -> u64 = "transcribe_full_text";
+    priv fn n_segmentos(s: std.ffi.Ptr<SesionC>) -> i32 = "transcribe_n_segments";
+    priv fn n_palabras(s: std.ffi.Ptr<SesionC>) -> i32 = "transcribe_n_words";
+    priv fn segmento_init(mut s: SegmentoC) = "transcribe_segment_init";
+    priv fn segmento(s: std.ffi.Ptr<SesionC>, i: i32, mut salida: SegmentoC) -> i32 = "transcribe_get_segment";
+    priv fn palabra_init(mut p: PalabraC) = "transcribe_word_init";
+    priv fn palabra(s: std.ffi.Ptr<SesionC>, i: i32, mut salida: PalabraC) -> i32 = "transcribe_get_word";
+    priv fn separador_init(mut p: AjustesSeparadorC) = "transcribe_diarize_session_params_init";
+    priv fn separador(m: std.ffi.Ptr<ModeloC>, p: AjustesSeparadorC, mut salida: Option<std.ffi.Ptr<SeparadorC>>) -> i32 = "transcribe_diarize_session_init";
+    priv fn soltar_separador(s: std.ffi.Ptr<SeparadorC>) = "transcribe_diarize_session_free";
+    priv fn separacion_init(mut p: SeparacionC) = "transcribe_diarize_params_init";
+    priv fn separar(s: std.ffi.Ptr<SeparadorC>, @ptr pcm: [f32], n: i32, p: SeparacionC) -> i32 = "transcribe_diarize_run";
+    priv fn n_turnos(s: std.ffi.Ptr<SeparadorC>) -> i32 = "transcribe_diarize_n_segments";
+    priv fn turno_init(mut t: TurnoC) = "transcribe_speaker_segment_init";
+    priv fn turno(s: std.ffi.Ptr<SeparadorC>, i: i32, mut salida: TurnoC) -> i32 = "transcribe_diarize_get_segment";
+}
+
+/// sherpa-onnx 1.13.8 (`c-api.h`): solo la huella de voz.
+pub extern service Sherpa {
+    priv fn crear(p: AjustesHuellaC) -> Option<std.ffi.Ptr<ExtractorC>> = "SherpaOnnxCreateSpeakerEmbeddingExtractor";
+    priv fn soltar(e: std.ffi.Ptr<ExtractorC>) = "SherpaOnnxDestroySpeakerEmbeddingExtractor";
+    priv fn dimension(e: std.ffi.Ptr<ExtractorC>) -> i32 = "SherpaOnnxSpeakerEmbeddingExtractorDim";
+    priv fn flujo(e: std.ffi.Ptr<ExtractorC>) -> Option<std.ffi.Ptr<FlujoC>> = "SherpaOnnxSpeakerEmbeddingExtractorCreateStream";
+    priv fn soltar_flujo(f: std.ffi.Ptr<FlujoC>) = "SherpaOnnxDestroyOnlineStream";
+    priv fn aceptar(f: std.ffi.Ptr<FlujoC>, hz: i32, @ptr pcm: [f32], n: i32) = "SherpaOnnxOnlineStreamAcceptWaveform";
+    priv fn terminar(f: std.ffi.Ptr<FlujoC>) = "SherpaOnnxOnlineStreamInputFinished";
+    priv fn listo(e: std.ffi.Ptr<ExtractorC>, f: std.ffi.Ptr<FlujoC>) -> i32 = "SherpaOnnxSpeakerEmbeddingExtractorIsReady";
+    priv fn calcular(e: std.ffi.Ptr<ExtractorC>, f: std.ffi.Ptr<FlujoC>) -> Option<std.ffi.Ptr<f32>> = "SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding";
+    priv fn soltar_huella(h: std.ffi.Ptr<f32>) = "SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding";
+}
+
+/// Copias entre la memoria de C y la de Blood sin `std.Unsafe`, que un programa de otro paquete no podría dar.
+pub extern service Memoria {
+    priv fn pedir(n: std.ffi.CSize) -> Option<std.ffi.Ptr<u64>> = "malloc";
+    priv fn soltar_lista(p: std.ffi.Ptr<u64>) = "free";
+    priv fn guardar_lista(a: std.ffi.Ptr<u64>, @ptr de: [u64], n: std.ffi.CSize) = "memcpy";
+    priv fn traer_numeros(@ptr mut a: [f32], de: std.ffi.Ptr<f32>, n: std.ffi.CSize) = "memcpy";
+    priv fn largo(p: u64) -> std.ffi.CSize = "strlen";
+    priv fn traer_texto(@ptr mut a: [u8], de: u64, n: std.ffi.CSize) = "memcpy";
+    priv fn salir(codigo: i32) = "_exit";
+}
+
+pub bundle Nativo = { Transcribe, Sherpa, Memoria }
+
+/// Copia un texto de C. Un modelo puede cortar una letra a medias entre dos palabras: se sustituye, no falla.
+priv fn de_c(p: u64) -> str needs { Memoria } {
+    if p == 0 { return "" }
+    let n = Memoria.largo(p)
+    let bytes: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    Memoria.traer_texto(mut bytes, p, n)
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// Termina el proceso ya. Todo programa que use la GPU debe acabar así, con lo suyo ya guardado: el controlador
+/// de NVIDIA puede seguir compilando en un hilo suyo, y una salida normal lo destruye a la vez y a veces cae (SIGSEGV).
+pub fn salir(codigo: u8) needs { Memoria } { Memoria.salir(codigo.to_i32()) }
