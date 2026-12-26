@@ -1,0 +1,9 @@
+/// El programa `oido`: el servicio y los comandos. Lo que necesita modelos o red se lo pide a `oido-motor`.
+Package {
+    name: "oido"
+    entry: "oido.main"
+    deps: [
+        Dep { name: "nucleo", caps: [.Fs, .Env] }
+        Dep { name: "grabadora", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio, .Random, .Tty] }
+    ]
+}

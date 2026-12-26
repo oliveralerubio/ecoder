@@ -144,6 +144,7 @@ test "sin grabar solo, pregunta una vez y obedece la respuesta" {
     let m = Maquina.nueva(false, Tiempos {})
     let _ = m.sonido_cambio(0, app("m", "s"))
     assert m.revisar(12_000) == [.Preguntar { clave: "chrom", nombre: "Chromium" }]
+    assert m.sigue("chrom") && !m.sigue("zoom")
     assert m.revisar(60_000).is_empty() && m.plazo() is .None
     assert m.ordenar(61_000, .Grabar)[0] == .Empezar { tipo: .Llamada, clave: "chrom", nombre: "Chromium" }
     assert m.ordenar(62_000, .Grabar).is_empty()
@@ -264,4 +265,11 @@ test "ningún orden de sucesos rompe las reglas" {
         if e.verdict is .Proved(.Graph { states, edges, .. }) { dbg((states, edges)) }
         assert e.verdict is .Proved { .. }
     }
+}
+
+test "un aviso contestado tarde se refiere a una llamada que ya no sigue" {
+    let m = en_llamada()
+    assert m.sigue("chrom")
+    let _ = m.sonido_cambio(20_000, Instantanea { mic: "m", salida: "s", apps: [] })
+    assert !m.sigue("chrom")
 }

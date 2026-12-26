@@ -1,10 +1,10 @@
 .blood/
-/oido
-/oido-motor
-vendor/lib/
 *.gguf
 *.onnx
 *.flac
 vendor/
 asr/lib/
 destino/
+*.mp4
+*.wav
+*.ogg

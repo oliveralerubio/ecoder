@@ -127,6 +127,35 @@ test "rehacer una nota conserva las tareas marcadas y editadas" {
     }
 }
 
+test "rehacer con menos confianza no saca la nota de su trabajo, y pasarla a otra conserva lo marcado" {
+    provide { Prueba } {
+        preparar()?
+        contesta(0, [recap("acme", 0.9, "Plan", [tarea("Pintar", [])], [])])?
+        let ruta = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].ruta.clone()
+        guardar(ruta, leer(ruta)?.replace("- [ ] Pintar", "- [x] Pintar"))?
+        contesta(0, [recap("beta", 0.4, "Plan", [tarea("Pintar", [])], [])])?
+        let n = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].clone()
+        assert n.trabajo == "acme" && n.ruta == ruta && leer(ruta)?.contains("- [x] Pintar")
+        let otra = asignar(reunion(), 0, "otra", transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].ruta.clone()
+        assert otra != ruta && !existe(ruta) && leer(otra)?.contains("- [x] Pintar") && !leer(otra)?.contains("#acme")
+    }
+}
+
+test "si el modelo cambia el orden de dos reuniones cada una sigue en su nota, y la que falta no se borra" {
+    provide { Prueba } {
+        preparar()?
+        contesta(0, [recap("acme", 0.9, "Barcos", [], []), recap("beta", 0.9, "Faros", [], [Intervalo { desde: "10:00", hasta: "12:10" }])])?
+        let antes = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas
+        contesta(0, [recap("beta", 0.9, "Faros", [], []), recap("acme", 0.9, "Barcos", [], [Intervalo { desde: "00:00", hasta: "09:00" }])])?
+        let luego = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas
+        assert luego[0].ruta == antes[1].ruta && luego[1].ruta == antes[0].ruta
+        assert !leer(luego[0].ruta)?.contains("Barcos") && !leer(luego[1].ruta)?.contains("Faros")
+        contesta(0, [recap("acme", 0.9, "Barcos", [], [])])?
+        let una = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas
+        assert una.len() == 1 && una[0].ruta == antes[0].ruta && existe(antes[1].ruta)
+    }
+}
+
 test "dos reuniones en una grabación salen en dos notas que no se nombran" {
     provide { Prueba } {
         preparar()?

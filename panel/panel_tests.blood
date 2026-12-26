@@ -59,7 +59,7 @@ test "grabar, terminar y descartar con confirmación" {
     pintar(mut x, mut s)
     s.pedidos = []
     pulsar(mut x, mut s, ["todo", "raiz", "cabecera", "descartar"])
-    assert s.dialogo is .Descartar && s.pedidos.is_empty()
+    assert s.dialogo is .Descartar(_) && s.pedidos.is_empty()
     assert x.e.focused() == id_de(ID_CANCELAR)
     x.e.input_with(mut s, .Key { key: .Escape }, dibujar, on_p)
     pintar(mut x, mut s)
@@ -67,6 +67,12 @@ test "grabar, terminar y descartar con confirmación" {
     pulsar(mut x, mut s, ["todo", "raiz", "cabecera", "descartar"])
     pulsar(mut x, mut s, ["todo", "dialogo", "caja", "botones", "confirmar"])
     assert pide(s, ["descartar"])
+    // Si mientras se decide empieza otra grabación, esa no se toca.
+    hacer(mut s, .Hecho(Respuesta { tarea: .Grabadora, bien: true, salida: "", error: "" }))
+    s.pedidos = []
+    s.dialogo = .Descartar("anterior")
+    hacer(mut s, .Confirmar)
+    assert s.pedidos.is_empty()
 }
 
 test "una respuesta fallida se dice y deja repetir" {

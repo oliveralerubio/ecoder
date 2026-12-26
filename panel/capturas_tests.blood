@@ -40,7 +40,7 @@ priv fn todas(dir: str, w: f32, h: f32) needs { ui.WindowHost, std.sys.Clock } {
     s.servicio = Servicio { conocido: true, grabando: true, id: "x", nombre: "Google Meet", inicio_ms: AHORA - 754_000 }
     let _ = s.detalle.scroll_to(ui.engine.units(9000.0))
     retratar(dir, "03-grabando", w, h, mut s, .Some(.Tab))
-    s.dialogo = .Descartar
+    s.dialogo = .Descartar("x")
     retratar(dir, "04-descartar", w, h, mut s, .None)
     let f = panel_de_ejemplo()
     abrir_de(mut f, "r6", 0, "")

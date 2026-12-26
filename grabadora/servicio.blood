@@ -543,7 +543,8 @@ priv fn Servicio.termina_hijo(mut s: Servicio, fd: u64) needs { std.sys.Host, Li
             s.revisar_cola(t)
         }
         .Inicio { id } => if boton == "descartar" && s.reunion is .Some(m) && m.id == id { s.hacer(t, s.maquina.ordenar(t, .Descartar)) }
-        .Pregunta { .. } => if boton == "grabar" { s.hacer(t, s.maquina.ordenar(t, .Grabar)) }
+        // Contestar cuando esa llamada ya terminó no debe empezar otra grabación.
+        .Pregunta { clave } => if boton == "grabar" && s.maquina.sigue(clave) { s.hacer(t, s.maquina.ordenar(t, .Grabar)) }
         .Lista { nota } => if boton == "abrir" { s.lanzar(orden_abrir(nota), .Suelto, 10 * SEGUNDO) }
         .Falla { id } => if boton == "reintentar" { s.reintentar(id, t) }
         .Elegir { pregunta } => {
@@ -567,6 +568,8 @@ priv fn Servicio.procesa(s: Servicio) -> bool {
 /// Lanza el motor si hay algo listo, o deja dicho cuándo volver a mirar.
 priv fn Servicio.revisar_cola(mut s: Servicio, t: u64) needs { std.sys.Host, Linux } {
     s.cola_en = .None
+    // También con el motor en marcha: recoge lo que llega mientras trabaja, y de todo hay que avisar.
+    for m in nucleo.listar(s.rutas) ?? [] { if (m.estado == "grabada" || m.estado == "transcrita") && !s.en_cola.contains(m.id) { s.en_cola.push(m.id.clone()) } }
     if s.procesa() { return }
     let pared = pared_ms()
     let listas = ""
@@ -577,7 +580,6 @@ priv fn Servicio.revisar_cola(mut s: Servicio, t: u64) needs { std.sys.Host, Lin
     } }
     for m in todas {
         if m.estado != "grabada" && m.estado != "transcrita" { continue }
-        if !s.en_cola.contains(m.id) { s.en_cola.push(m.id.clone()) }
         if m.reintentar_ms > pared { en = std.num.min<u64>(en, m.reintentar_ms - pared) } else { listas.push("${m.id} ${m.estado} ${m.intentos} ${m.reintentar_ms}\n") }
     }
     if !listas.is_empty() {

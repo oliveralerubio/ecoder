@@ -9,7 +9,7 @@ pub enum Vista { Reuniones, Modelos }
 pub enum Lista { Reuniones, Detalle }
 
 @derive(Eq)
-pub enum Dialogo { Ninguno, Descartar, BorrarModelo { variante: str, nombre: str } }
+pub enum Dialogo { Ninguno, Descartar { id: str }, BorrarModelo { variante: str, nombre: str } }
 
 /// Qué comando es: decide qué hacer con su respuesta.
 @derive(Eq)
@@ -398,12 +398,12 @@ pub fn on(mut s: Panel, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             else if !s.filtro.is_empty() { cmds.send(.Filtro("")) }
         }
         .Grabar => pedir(mut s, .Grabadora, [])
-        .PedirDescartar => { s.dialogo = .Descartar; cmds.focus(id_de(ID_CANCELAR)) }
+        .PedirDescartar => { s.dialogo = .Descartar(s.servicio.id.clone()); cmds.focus(id_de(ID_CANCELAR)) }
         .Confirmar => {
             match s.dialogo {
                 .Ninguno => {}
-                // Si terminó mientras se decidía, ya no hay nada que descartar.
-                .Descartar => { if s.servicio.grabando { pedir(mut s, .Grabadora, ["descartar"]) } }
+                // Si terminó mientras se decidía, o ya se graba otra, no hay nada que descartar.
+                .Descartar(id) => { if s.servicio.grabando && s.servicio.id == id { pedir(mut s, .Grabadora, ["descartar"]) } }
                 .BorrarModelo { variante, .. } => { let v = variante.clone(); pedir(mut s, .CambiarModelo, ["modelos", "borrar", v]) }
             }
             s.dialogo = .Ninguno

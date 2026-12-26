@@ -93,7 +93,7 @@ priv fn borrar(ruta: str) needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
 /// Las tareas que ya estaban, dichas para la nota nueva: su trabajo y su nombre pueden haber cambiado.
 priv fn mudar(nota: str, p: Parte, destino: str, ruta: str) -> str {
     let s = nota.replace("[[${tallo(p.nota)}#", "[[${tallo(ruta)}#")
-    if p.trabajo.is_empty() || p.trabajo == destino { s } else { s.replace(" #${p.trabajo} ", " #$destino ") }
+    if p.trabajo.is_empty() || p.trabajo == destino { s } else { s.replace(" #${p.trabajo} ", if destino.is_empty() { " " } else { " #$destino " }) }
 }
 
 /// Escribe la nota de una parte en la carpeta de su trabajo (vacío: sin clasificar) y quita la anterior.
@@ -119,9 +119,7 @@ priv fn escribir(id: str, mut p: Parte, parte: u64, destino: str, lineas: Vec<Li
     }
     if w is .Some(x) { portada.etiquetas = [y.etiqueta.clone() for y in proyectos(t, x)] }
     let texto = nota_markdown(p.recap, portada, lineas)
-    if w.is_some() {
-        if existe(ruta) { texto = conservar_tareas(texto, leer(ruta)?) } else if hay_anterior { texto = conservar_tareas(texto, mudar(leer(p.nota)?, p, destino, ruta)) }
-    }
+    if existe(ruta) { texto = conservar_tareas(texto, leer(ruta)?) } else if hay_anterior { texto = conservar_tareas(texto, mudar(leer(p.nota)?, p, if w.is_some() { destino } else { "" }, ruta)) }
     guardar(ruta, texto)?
     if hay_anterior && p.nota != ruta { borrar(p.nota)? }
     if p.trabajo != destino { olvidar(t, p, mut avisos) }
@@ -162,6 +160,23 @@ priv fn lanzar(ordenes: Vec<Vec<str>>, mut avisos: Vec<str>) needs { Programas }
     for o in ordenes { try { Programas.lanzar(o)? } catch { e => avisos.push(e.causa.clone()) } }
 }
 
+/// Al rehacer, cada parte sigue con la nota de su mismo trabajo: el modelo puede devolverlas en otro orden. Una
+/// nota anterior sin pareja se queda como está, porque puede tener cambios a mano.
+priv fn emparejar(mut partes: Vec<Parte>, previas: Vec<Parte>) {
+    let usadas: Vec<bool> = Vec.filled(previas.len(), false)
+    for i in 0..partes.len() {
+        for j in 0..previas.len() {
+            let suya = (partes.len() == 1 && previas.len() == 1) || previas[j].recap.trabajo == partes[i].recap.trabajo || previas[j].trabajo == partes[i].recap.trabajo
+            if usadas[j] || !suya { continue }
+            usadas[j] = true
+            partes[i].nota = previas[j].nota.clone()
+            partes[i].trabajo = previas[j].trabajo.clone()
+            partes[i].a_mano = previas[j].a_mano
+            break
+        }
+    }
+}
+
 /// Resume una reunión transcrita y escribe su nota, o sus dos notas si la grabación mezclaba dos reuniones.
 /// Repetirlo rehace las notas: conserva las tareas marcadas o editadas y el trabajo elegido a mano.
 pub fn resumir(m: nucleo.Reunion, trans: nucleo.Transcripcion, r: nucleo.Rutas, c: nucleo.Config) -> Resultado needs { std.sys.Fs, std.sys.Clock, Programas, nucleo.Redactor } fails { nucleo.ErrorMotor } {
@@ -175,24 +190,14 @@ pub fn resumir(m: nucleo.Reunion, trans: nucleo.Transcripcion, r: nucleo.Rutas, 
     let a = agenda(m, t)
     res.avisos = a.avisos.clone()
     let g = repartir_partes(m, pedir(contenido(m, lineas, t, c, a.eventos), t)?)
-    for i in 0..g.partes.len() {
-        if i < previas.len() {
-            g.partes[i].nota = previas[i].nota.clone()
-            g.partes[i].trabajo = previas[i].trabajo.clone()
-            g.partes[i].a_mano = previas[i].a_mano
-        }
-    }
+    emparejar(mut g.partes, previas)
     for i in 0..g.partes.len() {
         let p = g.partes[i].clone()
-        let destino = if p.a_mano { p.trabajo.clone() } else if p.recap.confianza >= t.confianza_minima { p.recap.trabajo.clone() } else { "" }
+        let destino = if p.a_mano { p.trabajo.clone() } else if p.recap.confianza >= t.confianza_minima { p.recap.trabajo.clone() } else { p.trabajo.clone() }
         res.notas.push(escribir(m.id, mut p, i, destino, repartir(lineas, g.ajenos, i == 1), t, mut res.avisos)?)
         g.partes[i] = p
         // Tras cada nota: si algo falla después, repetir la encuentra en vez de duplicarla.
         guardar(ruta_guardado(r, m.id), std.json.encode(g))?
-    }
-    for i in g.partes.len()..previas.len() {
-        if existe(previas[i].nota) { borrar(previas[i].nota)? }
-        olvidar(t, previas[i], mut res.avisos)
     }
     if res.notas.any({ n => !n.trabajo.is_empty() }) { lanzar(t.al_terminar, mut res.avisos) }
     res

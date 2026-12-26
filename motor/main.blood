@@ -90,11 +90,11 @@ priv fn voces(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host } fails { Av
     }
     let .Some(id) = args.get_cloned(1) else { fail no("Falta la voz: oido voces $orden VOZ") }
     // El nombre de antes, por reunión: las notas se corrigen a partir de él.
-    let antes: Vec<(str, str)> = []
+    let antes: Vec<(str, str, bool)> = []
     let otra = args.get_cloned(2) ?? ""
     for m in nucleo.listar(r) catch { nucleo.ErrorDisco { causa } => fail no(causa) } {
         if (try nucleo.Transcripcion.leer(r, m.id)) is .Ok(t) {
-            for p in t.personas { if !p.voz.is_empty() && (p.voz == id || (orden == "unir" && p.voz == otra)) { antes.push((m.id.clone(), p.nombre.clone())) } }
+            for p in t.personas { if !p.voz.is_empty() && (p.voz == id || (orden == "unir" && p.voz == otra)) { antes.push((m.id.clone(), p.nombre.clone(), p.dudosa)) } }
         }
     }
     match orden {
@@ -113,8 +113,8 @@ priv fn voces(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host } fails { Av
     let nuevo = ""
     for v in personas.cargar(r)?.voces { if v.id == id { nuevo = v.nombre.clone() } }
     if nuevo.is_empty() { return }
-    for (reunion, viejo) in antes {
-        if viejo != nuevo && !viejo.is_empty() { let _ = resumen.renombrar_voz(reunion, viejo, nuevo, r)? }
+    for (reunion, viejo, dudosa) in antes {
+        if (viejo != nuevo || dudosa) && !viejo.is_empty() { let _ = resumen.renombrar_voz(reunion, viejo, nuevo, r)? }
         // Esa pregunta ya está contestada.
         let f = nucleo.Terminada.leer(r, reunion)
         let n = f.preguntas.len()

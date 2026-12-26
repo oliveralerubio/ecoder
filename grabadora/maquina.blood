@@ -89,6 +89,11 @@ priv fn busca(m: Maquina, clave: str) -> Option<u64> {
     .None
 }
 
+/// Si esa llamada sigue viva.
+pub fn Maquina.sigue(m: Maquina, clave: str) -> bool {
+    if busca(m, clave) is .Some(i) { m.llamadas[i].ambos_desde is .Some(_) } else { false }
+}
+
 priv fn pasaron(desde: Option<u64>, ahora: u64, ms: u64) -> bool {
     if desde is .Some(d) { ahora >= d + ms } else { false }
 }

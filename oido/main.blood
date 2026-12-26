@@ -1,0 +1,96 @@
+namespace oido
+
+priv const AYUDA: str = """
+    oido                          empieza o termina una grabación
+    oido estado [--json]          qué está haciendo; sale con 0 si graba y con 1 si no
+    oido descartar                borra la grabación en curso
+    oido lista                    últimas reuniones y su estado
+    oido panel                    abre la ventana
+    oido importar ARCHIVO         procesa un audio externo
+    oido procesar ID [--modelo M] repite la transcripción de una reunión
+    oido resumir ID               repite solo el resumen
+    oido asignar ID PARTE TRABAJO pone el trabajo de una reunión
+    oido modelos [listar|descargar|usar|borrar] [M]
+    oido voces [listar|nombrar|unir|borrar]
+    oido diagnostico              comprueba que todo está en su sitio
+    oido escuchar                 el servicio (lo arranca systemd)
+    """
+
+priv fn decir(s: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out_or_broken_pipe("$s\n") catch { _ => false } }
+
+priv fn hermano(nombre: str) -> str needs { std.sys.Process } {
+    std.path.join(std.path.parent(std.sys.Process.self_path() ?? "") ?? ".", nombre)
+}
+
+/// Ejecuta un programa hermano con la misma entrada y salida, y devuelve su código.
+priv fn pasar(programa: str, args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(hermano(programa)))]
+    for a in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(a))) }
+    let o = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let fin = std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), o) catch { _ => {
+        std.sys.Stdio.eprintln("No se pudo ejecutar $programa.")
+        return 1
+    } }
+    match fin { .Code(c) => c, _ => 1 }
+}
+
+priv fn hora(ms: u64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: ms.to_i64() * 1_000_000 }
+    std.time.format_civil(std.time.local(t) ?? std.time.utc(t), "%Y-%m-%d %H:%M")
+}
+
+priv fn lista(r: nucleo.Rutas) needs { std.sys.Host } fails { nucleo.ErrorDisco } {
+    let todas = nucleo.listar(r)?
+    if todas.is_empty() { decir("Aún no hay reuniones."); return }
+    for i in todas.len().saturating_sub(20)..todas.len() {
+        let m = todas[i]
+        let error = if m.error.is_empty() { "" } else { " · ${m.paso}: ${m.error}" }
+        decir("${m.id}  ${hora(m.inicio_ms)}  ${m.duracion_ms / 60_000} min  ${m.estado}  ${m.nombre}$error")
+    }
+}
+
+priv fn correr(args: Vec<str>) -> u8 needs { std.sys.Host, grabadora.Linux } fails { nucleo.ErrorDisco, nucleo.ErrorConfig, grabadora.ErrorServicio } {
+    let r = nucleo.Rutas.del_entorno()
+    let orden = if args.is_empty() { "alternar" } else { args[0].clone() }
+    match orden {
+        "alternar" | "descartar" | "grabar" | "cola" => {
+            let _ = grabadora.ordenar(r, orden)?
+            0
+        }
+        "estado" => {
+            let e = grabadora.ordenar(r, "estado")?
+            if args.contains("--json") { decir(std.json.encode(e)) }
+            else if e.grabando { decir("Grabando desde las ${hora(e.inicio_ms)[11..16]}${if e.nombre.is_empty() { "" } else { " · ${e.nombre}" }}") }
+            else if !e.procesando.is_empty() { decir("Procesando ${e.procesando}") }
+            else { decir("Esperando una llamada") }
+            if e.grabando { 0 } else { 1 }
+        }
+        "escuchar" => {
+            grabadora.servicio(r, nucleo.Config.cargar(r)?)?
+            0
+        }
+        "lista" => { lista(r)?; 0 }
+        "panel" => pasar("oido-panel", args.slice(1, args.len()))
+        "importar" | "procesar" | "resumir" | "asignar" | "modelos" | "voces" | "diagnostico" => {
+            let codigo = pasar("oido-motor", args)
+            // Despierta la cola; sin servicio, lo hará al arrancar.
+            if codigo == 0 && (orden == "importar" || orden == "procesar" || orden == "resumir") {
+                if (try grabadora.ordenar(r, "cola")).is_err() { std.sys.Stdio.eprintln("El servicio no está en marcha: se procesará cuando arranque.") }
+            }
+            codigo
+        }
+        "ayuda" | "--help" | "-h" => { decir(AYUDA); 0 }
+        _ => { std.sys.Stdio.eprintln("No conozco «$orden».\n$AYUDA"); 2 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, grabadora.Linux } {
+        try { correr(std.os.args())? } catch {
+            nucleo.ErrorDisco { causa } | nucleo.ErrorConfig { causa } | grabadora.ErrorServicio { causa } => {
+                std.sys.Stdio.eprintln(causa)
+                1
+            }
+        }
+    }
+}

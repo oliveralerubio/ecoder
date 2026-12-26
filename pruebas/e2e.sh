@@ -83,6 +83,10 @@ es "reconoce mi voz aunque no sea una llamada" '[ "$(jq -r ".personas[].nombre" 
 "$D/oido"; hasta 3 graba; sleep 5; "$D/oido"; es "F10 termina" 'hasta 3 "! graba"'
 hasta 60 '[[ $(estados) == "resumida resumida resumida " ]]'
 es "una grabación en silencio no inventa texto" '[ "$(jq ".tramos|length" "$(ls -d "$W"/datos/reuniones/*/transcripcion.json | tail -1)")" = 0 ]'
+: > "$W/avisos"; "$D/oido" importar "$T/audio/yo.wav" >/dev/null; "$D/oido" importar "$T/audio/otros.wav" >/dev/null
+es "dos importadas a la vez se procesan y se avisa de las dos" 'hasta 60 "[ \$(grep -c \"Reunión lista\" $W/avisos) = 2 ]"'
+V=$(jq -r '.voces[]|select(.nombre=="").id' "$W/datos/voces/voces.json" | head -1); "$D/oido" voces nombrar "$V" "Eva Mar"
+es "poner nombre corrige las transcripciones ya hechas" '[ $(grep -l "Eva Mar" "$W"/datos/reuniones/*/transcripcion.json | wc -l) -ge 2 ]'
 kill -TERM $O; es "se apaga limpio" 'wait $O'
 es "no queda ningún motor" '! pgrep -f "$D/oido-motor" >/dev/null'
 echo "$bien bien, $mal mal"; [ $mal -eq 0 ]
