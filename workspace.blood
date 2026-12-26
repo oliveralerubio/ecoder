@@ -1,4 +1,4 @@
 Workspace {
-    members: ["nucleo"]
+    members: ["nucleo", "asr"]
     toolchain: "0.0.23"
 }

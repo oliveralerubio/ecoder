@@ -6,3 +6,4 @@ vendor/lib/
 *.onnx
 *.flac
 vendor/
+asr/lib/

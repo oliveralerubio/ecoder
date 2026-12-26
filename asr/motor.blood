@@ -1,0 +1,253 @@
+namespace asr
+
+/// Qué cargar. `dir_lib` es la carpeta de las bibliotecas; `ruta`, el archivo `.gguf`.
+pub struct Ajustes {
+    pub dir_lib: str
+    pub ruta: str
+    /// Sin GPU: más lento, pero no compite por su memoria.
+    pub cpu: bool = false
+}
+
+priv const VULKAN: i32 = 3
+priv const CPU: i32 = 1
+priv const TIEMPO_SEGMENTO: i32 = 2
+priv const TIEMPO_PALABRA: i32 = 3
+priv const FUNCION_VOCABULARIO: i32 = 7
+priv const SIN_MEMORIA: i32 = 7
+priv const FALLO_BACKEND: i32 = 8
+priv const SALIDA_CORTADA: i32 = 18
+priv const SALIDA_REPETIDA: i32 = 19
+priv const AUDIO_CORTO: i32 = 21
+priv const ESPERA_GPU_MS: u64 = 120000
+
+/// Los modelos con límite de audio se entrenaron con trozos de medio minuto.
+priv const TROZO_CORTO: u64 = 30 * HZ
+/// Los que no tienen límite: acota la memoria de los que miran todo el audio a la vez.
+priv const TROZO_LARGO: u64 = 300 * HZ
+
+priv fn permanente(causa: str) -> nucleo.ErrorMotor { nucleo.ErrorMotor.Permanente(causa.clone()) }
+
+/// Un fallo de la GPU se puede repetir más tarde o en la CPU; los demás necesitan que alguien cambie algo.
+priv fn error_de(que: str, codigo: i32, cpu: bool) -> nucleo.ErrorMotor needs { Transcribe, Memoria } {
+    let causa = "$que: ${de_c(Transcribe.estado(codigo))}"
+    if codigo == SIN_MEMORIA || (codigo == FALLO_BACKEND && !cpu) {
+        let falta = if cpu { "falta memoria" } else { "la GPU no tiene memoria libre o falló" }
+        return nucleo.ErrorMotor.Temporal { causa: "$causa ($falta)", esperar_ms: ESPERA_GPU_MS }
+    }
+    permanente(causa)
+}
+
+priv fn comprobar_tamanos() needs { Transcribe, Memoria } fails { nucleo.ErrorMotor } {
+    let esperados: Vec<(i32, u64)> = [
+        (0, std.mem.size_of<CargaC>()), (1, std.mem.size_of<AjustesSesionC>()), (2, std.mem.size_of<CorridaC>())
+        (4, std.mem.size_of<CapacidadesC>()), (6, std.mem.size_of<SegmentoC>()), (7, std.mem.size_of<PalabraC>())
+        (14, std.mem.size_of<TurnoC>()), (17, std.mem.size_of<AjustesSeparadorC>()), (18, std.mem.size_of<SeparacionC>())
+    ]
+    for e in esperados {
+        let real = Transcribe.tamano(e.0).to_u64()
+        if real != e.1 {
+            fail permanente("libtranscribe.so ${de_c(Transcribe.version())} no es la versión 0.6.0 con la que se hizo oido (estructura ${e.0}: $real bytes en vez de ${e.1}). Ejecuta dependencias.sh")
+        }
+    }
+}
+
+/// Un modelo cargado. Quien lo abre lo cierra con `soltar`.
+priv struct Cargado { modelo: std.ffi.Ptr<ModeloC>, cpu: bool }
+
+priv fn cargar(a: Ajustes) -> Cargado needs { Transcribe, Memoria } fails { nucleo.ErrorMotor } {
+    comprobar_tamanos()?
+    Transcribe.registro(0, 0)
+    provide { std.mem.Arena } {
+        let dir = try { std.ffi.CStr.from_str(a.dir_lib)? } catch { std.Malformed { .. } => fail permanente("carpeta de bibliotecas no válida") }
+        let ruta = try { std.ffi.CStr.from_str(a.ruta)? } catch { std.Malformed { .. } => fail permanente("ruta de modelo no válida") }
+        let codigo = Transcribe.iniciar_backends(dir)
+        if codigo != 0 { fail permanente("no se pudieron cargar las bibliotecas de ${a.dir_lib}: ${de_c(Transcribe.estado(codigo))}") }
+        // Con AUTO, una GPU llena pasaría a la CPU sin decirlo; quien llama decide cuándo usarla.
+        let cpu = a.cpu || !Transcribe.hay_backend(VULKAN)
+        let p = CargaC { struct_size: 0, backend: 0, device: 0, no_mmap: false, metadata_only: false }
+        Transcribe.carga_init(mut p)
+        p.backend = if cpu { CPU } else { VULKAN }
+        let modelo: Option<std.ffi.Ptr<ModeloC>> = .None
+        let cod = Transcribe.cargar(ruta, p, mut modelo)
+        if cod != 0 { fail error_de("no se pudo cargar ${a.ruta}", cod, cpu) }
+        let .Some(m) = modelo else { fail permanente("no se pudo cargar ${a.ruta}") }
+        Cargado { modelo: m, cpu }
+    }
+}
+
+priv fn Cargado.soltar(c: Cargado) needs { Transcribe } { Transcribe.soltar_modelo(c.modelo) }
+
+/// Un modelo de transcripción listo para varias pistas.
+pub struct Motor {
+    priv cargado: Cargado
+    priv sesion: std.ffi.Ptr<SesionC>
+    priv tiempo: i32
+    priv trozo: u64
+    priv elige_idioma: bool
+    /// Si no lo admite, `Opciones.vocabulario` no tiene efecto.
+    pub vocabulario: bool
+    /// `vulkan`, `cpu`…
+    pub backend: str
+}
+
+pub fn Motor.abrir(a: Ajustes) -> Motor needs { Transcribe, Memoria } fails { nucleo.ErrorMotor } {
+    let c = cargar(a)?
+    errdefer c.soltar()
+    let cap = CapacidadesC {
+        struct_size: 0, native_sample_rate: 0, n_languages: 0, languages: 0, max_timestamp_kind: 0
+        supports_language_detect: false, supports_translate: false, supports_streaming: false, supports_spec_decode: false
+        max_audio_ms: 0, n_translate_target_languages: 0, translate_target_languages: 0
+    }
+    Transcribe.capacidades_init(mut cap)
+    let cod = Transcribe.capacidades(c.modelo, mut cap)
+    if cod != 0 { fail error_de("${a.ruta} no sirve para transcribir", cod, c.cpu) }
+    let p = AjustesSesionC { struct_size: 0, n_threads: 0, kv_type: 0, n_ctx: 0 }
+    Transcribe.sesion_init(mut p)
+    let sesion: Option<std.ffi.Ptr<SesionC>> = .None
+    let cod_sesion = Transcribe.sesion(c.modelo, p, mut sesion)
+    if cod_sesion != 0 { fail error_de("no se pudo preparar ${a.ruta}", cod_sesion, c.cpu) }
+    let .Some(s) = sesion else { fail permanente("no se pudo preparar ${a.ruta}") }
+    Motor {
+        cargado: c, sesion: s
+        // 0 es «sin tiempos» y 1 no lo devuelve ningún modelo.
+        tiempo: if cap.max_timestamp_kind >= TIEMPO_PALABRA { TIEMPO_PALABRA } else if cap.max_timestamp_kind == TIEMPO_SEGMENTO { TIEMPO_SEGMENTO } else { 0 }
+        trozo: if cap.max_audio_ms > 0 { TROZO_CORTO } else { TROZO_LARGO }
+        elige_idioma: cap.supports_language_detect || cap.n_languages <= 1
+        vocabulario: Transcribe.admite(c.modelo, FUNCION_VOCABULARIO)
+        backend: de_c(Transcribe.backend(c.modelo))
+    }
+}
+
+pub fn Motor.cerrar(m: Motor) needs { Transcribe } {
+    Transcribe.soltar_sesion(m.sesion)
+    m.cargado.soltar()
+}
+
+/// Transcribe una pista. Con tiempo por palabra, una `Palabra` es una palabra; si el modelo no lo da, es
+/// una frase con el tiempo del segmento o, si tampoco tiene segmentos, del trozo de voz.
+/// Lo que el modelo escriba donde no suena nada se descarta. `opciones.modelo` no se mira: es el ya cargado.
+pub fn Motor.transcribir(m: Motor, muestras: [f32], opciones: nucleo.Opciones) -> Vec<nucleo.Palabra>
+    needs { Transcribe, Memoria } fails { nucleo.ErrorMotor } {
+    let salida: Vec<nucleo.Palabra> = []
+    let voz = trozos_de_voz(muestras)
+    if voz.is_empty() { return salida }
+    let automatico = opciones.idioma.is_empty() || opciones.idioma == "auto"
+    if automatico && !m.elige_idioma { fail permanente("este modelo no detecta el idioma: fíjalo en [transcripcion] idioma") }
+    provide { std.mem.Arena } {
+        let p = CorridaC {
+            struct_size: 0, task: 0, timestamps: 0, pnc: 0, itn: 0, diarize: 0, language: 0, target_language: 0
+            keep_special_tags: false, family: 0, spec_k_drafts: 0, vocabulary: 0, n_vocabulary: 0
+            prompt: 0, prefix: 0, transcript_style: 0
+        }
+        Transcribe.corrida_init(mut p)
+        p.timestamps = m.tiempo
+        if !automatico {
+            p.language = try { std.ffi.CStr.from_str(opciones.idioma)?.as_ptr() } catch { std.Malformed { .. } => fail permanente("idioma no válido") }
+        }
+        let terminos: Vec<u64> = []
+        if m.vocabulario {
+            for v in opciones.vocabulario { if (try std.ffi.CStr.from_str(v)) is .Ok(t) { terminos.push(t.as_ptr()) } }
+        }
+        let bytes = std.ffi.CSize.from_u64(terminos.len() * 8)
+        let lista: Option<std.ffi.Ptr<u64>> = if terminos.is_empty() { .None } else { Memoria.pedir(bytes) }
+        defer { if lista is .Some(l) { Memoria.soltar_lista(l) } }
+        if lista is .Some(l) {
+            Memoria.guardar_lista(l, terminos, bytes)
+            p.vocabulary = l.raw()
+            p.n_vocabulary = terminos.len().to_i32()
+        }
+        let pasada = Pasada { motor: m, muestras, voz, params: p }
+        if m.tiempo == 0 {
+            for v in voz { for t in partir(muestras, v, TROZO_CORTO) { pasada.trozo(t, true, mut salida)? } }
+        } else {
+            for t in partir(muestras, Trozo { desde: 0, hasta: muestras.len() }, m.trozo) {
+                if se_oye(voz, t.desde, t.hasta) { pasada.trozo(t, true, mut salida)? }
+            }
+        }
+    }
+    salida
+}
+
+priv struct Pasada { motor: view Motor, muestras: [f32], voz: view Vec<Trozo>, params: CorridaC }
+
+/// Una salida cortada se parte por el silencio más largo y se repite una vez; después vale lo que haya.
+priv fn Pasada.trozo(p: Pasada, t: Trozo, repetir: bool, mut salida: Vec<nucleo.Palabra>)
+    needs { Transcribe, Memoria } fails { nucleo.ErrorMotor } {
+    let n = t.hasta - t.desde
+    let cod = Transcribe.correr(p.motor.sesion, p.muestras[t.desde..t.hasta], n.to_i32(), p.params)
+    if cod == AUDIO_CORTO { return }
+    let cortada = cod == SALIDA_CORTADA || cod == SALIDA_REPETIDA
+    if cod != 0 && !cortada { fail error_de("no se pudo transcribir", cod, p.motor.cargado.cpu) }
+    if cortada && repetir && n > 2 * HZ {
+        let corte = punto_de_corte(p.muestras, Trozo { desde: t.desde + n / 10, hasta: t.hasta - n / 10 })
+        p.trozo(Trozo { desde: t.desde, hasta: corte }, false, mut salida)?
+        p.trozo(Trozo { desde: corte, hasta: t.hasta }, false, mut salida)?
+        return
+    }
+    let s = p.motor.sesion
+    match p.motor.tiempo {
+        TIEMPO_PALABRA => for i in 0..Transcribe.n_palabras(s) {
+            let w = PalabraC { struct_size: 0, t0_ms: 0, t1_ms: 0, seg_index: 0, first_token: 0, n_tokens: 0, text: 0 }
+            Transcribe.palabra_init(mut w)
+            if Transcribe.palabra(s, i, mut w) == 0 { p.anotar(t, w.t0_ms, w.t1_ms, w.text, mut salida) }
+        }
+        TIEMPO_SEGMENTO => for i in 0..Transcribe.n_segmentos(s) {
+            let g = SegmentoC { struct_size: 0, t0_ms: 0, t1_ms: 0, first_word: 0, n_words: 0, first_token: 0, n_tokens: 0, text: 0, speaker_id: 0 }
+            Transcribe.segmento_init(mut g)
+            if Transcribe.segmento(s, i, mut g) == 0 { p.anotar(t, g.t0_ms, g.t1_ms, g.text, mut salida) }
+        }
+        _ => p.anotar(t, 0, a_ms(n).to_i64(), Transcribe.texto_completo(s), mut salida)
+    }
+}
+
+/// `t0` y `t1` cuentan desde el trozo. Se descarta lo que cae donde no suena nada.
+priv fn Pasada.anotar(p: Pasada, t: Trozo, t0: i64, t1: i64, texto: u64, mut salida: Vec<nucleo.Palabra>)
+    needs { Memoria } {
+    let limpio = de_c(texto).trim()
+    if limpio.is_empty() { return }
+    let tope = a_ms(t.hasta - t.desde).to_i64()
+    let ini = std.num.clamp(t0, 0, tope)
+    let fin = std.num.clamp(t1, ini, tope)
+    let base = a_ms(t.desde)
+    let desde = base + ini.to_u64()
+    let hasta = base + fin.to_u64()
+    if !se_oye(p.voz, desde * HZ / 1000, hasta * HZ / 1000 + 1) { return }
+    salida.push(nucleo.Palabra { inicio_ms: desde, fin_ms: hasta, texto: limpio.clone() })
+}
+
+/// El motor local: carga el modelo una vez al montar la capa y lo suelta al salir.
+pub layer Local(ajustes: Ajustes): nucleo.Transcriptor needs { Transcribe, Memoria } fails { nucleo.ErrorMotor } {
+    let motor: Motor = Motor.abrir(ajustes)?
+    defer Motor.cerrar(motor)
+    fn transcribir(muestras: [f32], opciones: nucleo.Opciones) -> Vec<nucleo.Palabra> fails { nucleo.ErrorMotor } {
+        motor.transcribir(muestras, opciones)?
+    }
+}
+
+/// Quién habla en cada momento, hasta 8 personas, en orden de inicio. Dos turnos pueden pisarse.
+/// Carga el modelo y lo suelta antes de volver.
+pub fn separar(ajustes: Ajustes, muestras: [f32]) -> Vec<nucleo.Turno> needs { Transcribe, Memoria } fails { nucleo.ErrorMotor } {
+    let salida: Vec<nucleo.Turno> = []
+    if trozos_de_voz(muestras).is_empty() { return salida }
+    let c = cargar(ajustes)?
+    defer c.soltar()
+    let pa = AjustesSeparadorC { struct_size: 0, n_threads: 0 }
+    Transcribe.separador_init(mut pa)
+    let sesion: Option<std.ffi.Ptr<SeparadorC>> = .None
+    let cod = Transcribe.separador(c.modelo, pa, mut sesion)
+    if cod != 0 { fail error_de("${ajustes.ruta} no sirve para separar voces", cod, c.cpu) }
+    let .Some(s) = sesion else { fail permanente("no se pudo preparar ${ajustes.ruta}") }
+    defer Transcribe.soltar_separador(s)
+    let ps = SeparacionC { struct_size: 0, family: 0 }
+    Transcribe.separacion_init(mut ps)
+    let cod_run = Transcribe.separar(s, muestras, muestras.len().to_i32(), ps)
+    if cod_run != 0 { fail error_de("no se pudieron separar las voces", cod_run, c.cpu) }
+    for i in 0..Transcribe.n_turnos(s) {
+        let t = TurnoC { struct_size: 0, t0_ms: 0, t1_ms: 0, speaker_id: 0, p: 0.0 }
+        Transcribe.turno_init(mut t)
+        if Transcribe.turno(s, i, mut t) != 0 || t.speaker_id < 1 || t.t0_ms < 0 || t.t1_ms <= t.t0_ms { continue }
+        salida.push(nucleo.Turno { hablante: t.speaker_id.to_u32(), inicio_ms: t.t0_ms.to_u64(), fin_ms: t.t1_ms.to_u64() })
+    }
+    salida.sort_by { a, b => a.inicio_ms.cmp(b.inicio_ms) }
+    salida
+}

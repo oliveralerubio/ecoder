@@ -1,0 +1,93 @@
+namespace asr
+
+pub const HZ: u64 = 16000
+priv const CUADRO: u64 = 480
+priv const PAUSA_CUADROS: u64 = 20
+priv const MARGEN_CUADROS: u64 = 7
+
+/// Un trozo de la pista, en muestras: `[desde, hasta)`.
+@derive(Copy, Eq, Show)
+pub struct Trozo { pub desde: u64, pub hasta: u64 }
+
+priv fn volumen(muestras: [f32]) -> Vec<f32> {
+    let salida: Vec<f32> = []
+    let i: u64 = 0
+    while i < muestras.len() {
+        let fin = std.num.min(i + CUADRO, muestras.len())
+        let suma: f64 = 0.0
+        for j in i..fin { suma += muestras[j].to_f64() * muestras[j].to_f64() }
+        salida.push(std.f64.sqrt(suma / (fin - i).to_f64()).to_f32())
+        i = fin
+    }
+    salida
+}
+
+/// El umbral sigue al ruido de fondo, entre -56 y -40 dB: por debajo no hay voz que valga la pena.
+priv fn umbral(vol: Vec<f32>) -> f32 {
+    let sonido: Vec<f32> = []
+    for v in vol { if v > 0.0001 { sonido.push(v) } }
+    if sonido.is_empty() { return 0.0016 }
+    sonido.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let fondo = sonido[sonido.len() / 10] * 3.0
+    if fondo < 0.0016 { 0.0016 } else if fondo > 0.01 { 0.01 } else { fondo }
+}
+
+/// Dónde suena algo. Une pausas de menos de 0,6 s, deja 0,2 s de margen y descarta golpes sueltos.
+pub fn trozos_de_voz(muestras: [f32]) -> Vec<Trozo> {
+    let vol = volumen(muestras)
+    let corte = umbral(vol)
+    let salida: Vec<Trozo> = []
+    let i: u64 = 0
+    while i < vol.len() {
+        if vol[i] <= corte { i += 1; continue }
+        let fin = i + 1
+        let activos: u64 = 1
+        let j = i + 1
+        while j < vol.len() && j - fin < PAUSA_CUADROS {
+            if vol[j] > corte { fin = j + 1; activos += 1 }
+            j += 1
+        }
+        if activos >= 3 {
+            let desde = if i > MARGEN_CUADROS { i - MARGEN_CUADROS } else { 0 }
+            salida.push(Trozo { desde: desde * CUADRO, hasta: std.num.min((fin + MARGEN_CUADROS) * CUADRO, muestras.len()) })
+        }
+        i = j
+    }
+    salida
+}
+
+/// El mejor sitio para partir dentro de `t`: el centro del silencio más largo o, si nadie calla, el instante más bajo.
+priv fn punto_de_corte(muestras: [f32], t: Trozo) -> u64 {
+    let vol = volumen(muestras[t.desde..t.hasta])
+    let corte = umbral(vol)
+    let mejor: u64 = 0
+    let largo: u64 = 0
+    let racha: u64 = 0
+    let bajo: u64 = 0
+    for i in 0..vol.len() {
+        if vol[i] < vol[bajo] { bajo = i }
+        racha = if vol[i] <= corte { racha + 1 } else { 0 }
+        if racha > largo { largo = racha; mejor = i + 1 - (racha + 1) / 2 }
+    }
+    t.desde + (if largo > 0 { mejor } else { bajo }) * CUADRO
+}
+
+/// Parte `t` en trozos de `maximo` muestras o menos, cortando en silencios de su segunda mitad.
+priv fn partir(muestras: [f32], t: Trozo, maximo: u64) -> Vec<Trozo> {
+    let salida: Vec<Trozo> = []
+    let desde = t.desde
+    while t.hasta - desde > maximo {
+        let corte = punto_de_corte(muestras, Trozo { desde: desde + maximo / 2, hasta: desde + maximo })
+        salida.push(Trozo { desde, hasta: corte })
+        desde = corte
+    }
+    salida.push(Trozo { desde, hasta: t.hasta })
+    salida
+}
+
+priv fn a_ms(muestra: u64) -> u64 { muestra * 1000 / HZ }
+
+priv fn se_oye(voz: Vec<Trozo>, desde: u64, hasta: u64) -> bool {
+    for v in voz { if v.desde < hasta && desde < v.hasta { return true } }
+    false
+}
