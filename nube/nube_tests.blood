@@ -282,7 +282,7 @@ test "redactar: un reintento si el JSON no vale, y ninguno más" {
         }
         assert r[0] == "ok {\"n\":1}" && r[1] == "ok {\"n\":2}"
         assert r[2] == "P prueba no devolvió dos veces el JSON que se le pidió"
-        assert r[3] == "P prueba cortó la respuesta por larga"
+        assert r[3] == "P prueba cortó la respuesta por larga: usa un modelo con más contexto"
         assert r[4] == "ok {\"n\":4}" && r[5] == "ok {\"n\":5}"
         assert vistos.len() == 9
         assert vistos[0].starts_with("POST /v1/messages ") && vistos[0].contains("x-api-key: $CLAVE\r\n") && vistos[0].contains("anthropic-version: 2026-10-21\r\n")

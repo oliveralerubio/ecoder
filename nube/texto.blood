@@ -43,7 +43,7 @@ priv fn pedir(e: Encargo, ruta: str, cuerpo: str) -> str needs { Http } fails { 
     aceptar(r, e.acceso)?
 }
 
-priv fn cortada(nombre: str) -> nucleo.ErrorMotor { permanente("$nombre cortó la respuesta por larga") }
+priv fn cortada(nombre: str) -> nucleo.ErrorMotor { permanente("$nombre cortó la respuesta por larga: usa un modelo con más contexto") }
 
 priv fn con_claude(e: Encargo, sistema: str, contenido: str, esquema: str) -> Intento needs { Http } fails { nucleo.ErrorMotor } {
     let modelo: str = if e.modelo.is_empty() { MODELO_CLAUDE } else { e.modelo.clone() }
