@@ -66,8 +66,9 @@ priv const ESPERA_COLA: u64 = 300_000
 priv const MAX_HIJOS: u64 = 8
 priv const MAX_CLIENTES: u64 = 16
 priv const DIA: u64 = 86_400_000
-/// Una muestra por encima de esto (unos -40 dB) cuenta como sonido. El ruido de un micrófono queda por debajo.
-priv const SE_OYE: i32 = 330
+/// Potencia media desde la que un bloque cuenta como sonido: -42 dB en el micrófono, porque una habitación
+/// ronda los -51, y -55 dB en lo que suena, que sin sonido es silencio exacto.
+priv const SE_OYE: [u64; 2] = [67_700, 3_400]
 
 // Qué descriptor despertó al bucle: el tipo va en la mitad alta de la marca y el descriptor en la baja.
 priv const D_SENAL: u64 = 1
@@ -290,12 +291,26 @@ priv fn Servicio.elegir_pistas(mut s: Servicio, t: u64) {
     }
 }
 
-priv fn hay_sonido(pcm: [u8]) -> bool {
-    for i in 0..pcm.len() / 2 {
-        let m = std.bytes.load_u16_le(pcm, i * 2).to_i16().to_i32()
-        if m > SE_OYE || m < - SE_OYE { return true }
+priv fn hay_sonido(pcm: [u8], pista: u64) -> bool {
+    let n = pcm.len() / 2
+    let suma: u64 = 0
+    for i in 0..n {
+        let m = std.bytes.load_u16_le(pcm, i * 2).to_i16().to_i64()
+        suma += (m * m).to_u64()
     }
-    false
+    suma > SE_OYE[pista] * n
+}
+
+test "el ruido de una habitación no cuenta como sonido y una voz sí" {
+    let ruido = std.bytes.Bytes.new()
+    let voz = std.bytes.Bytes.new()
+    for i in 0..3200 {
+        // Ondas cuadradas de -51 y -38 dB.
+        ruido.push_u16_le(if i % 2 == 0 { 92 } else { 65_444 })
+        voz.push_u16_le(if i % 2 == 0 { 412 } else { 65_124 })
+    }
+    assert !hay_sonido(ruido, MIC) && hay_sonido(voz, MIC) && hay_sonido(ruido, SISTEMA)
+    assert !hay_sonido([0, 0, 0, 0], SISTEMA) && !hay_sonido([], MIC)
 }
 
 priv fn Servicio.guardar_audio(mut s: Servicio, t: u64, k: u64) needs { std.sys.Host, Linux } {
@@ -303,7 +318,7 @@ priv fn Servicio.guardar_audio(mut s: Servicio, t: u64, k: u64) needs { std.sys.
     if n == 0 { return }
     if k < s.pistas.len_linear() {
         let a = s.pistas[k].alineacion.llegan(t - s.inicio, n)
-        if hay_sonido(s.pulso.pcm[k]) { s.maquina.se_oye(t) }
+        if hay_sonido(s.pulso.pcm[k], k) { s.maquina.se_oye(t) }
         let r = try {
             s.pistas[k].escritor.silencio(a.silencio)?
             s.pistas[k].escritor.escribir(s.pulso.pcm[k].view_range(a.descartar * 2, n * 2))?
