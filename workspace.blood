@@ -1,4 +1,4 @@
 Workspace {
-    members: ["nucleo", "audio", "grabadora", "asr", "personas", "nube", "resumen", "panel", "motor", "oido"]
+    members: ["nucleo", "audio", "grabadora", "asr", "personas", "nube", "resumen", "panel", "motor", "ecoder"]
     toolchain: "0.0.23"
 }

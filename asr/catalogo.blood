@@ -5,17 +5,17 @@ pub const CUANTIZACION: str = "Q8_0"
 /// El modelo que separa voces. No transcribe y no se borra.
 pub const MODELO_SEPARAR: str = "Nemotron-3-Diarization"
 
-/// Las bibliotecas y los datos que se instalan con `oido`.
+/// Las bibliotecas y los datos que se instalan con `ecoder`.
 pub struct Recursos {
     pub lib: str
     pub catalogo: str
     pub huella: str
 }
 
-/// `OIDO_LIB` o la carpeta `lib` junto al ejecutable. `catalog.db` y `huella.onnx` van al lado de `lib`.
+/// `ECODER_LIB` o la carpeta `lib` junto al ejecutable. `catalog.db` y `huella.onnx` van al lado de `lib`.
 pub fn Recursos.del_entorno() -> Recursos needs { std.sys.Env, std.sys.Process } {
     let propio = try { std.path.parent(std.sys.Process.self_path()?)? } catch { std.sys.IoError { .. } | std.NotFound { .. } => "." }
-    let lib = std.sys.Env.var("OIDO_LIB") ?? "$propio/lib"
+    let lib = std.sys.Env.var("ECODER_LIB") ?? "$propio/lib"
     let datos = std.path.normalize("$lib/..")
     Recursos { lib, catalogo: "$datos/catalog.db", huella: "$datos/huella.onnx" }
 }

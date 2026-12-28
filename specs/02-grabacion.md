@@ -47,7 +47,7 @@ Al arrancar, toda reunión en `grabando` es de un corte. Se recorta el FLAC al �
 | Voz nueva | ¿Quién es? «{frase suya}» | hasta 3 nombres sugeridos, Otro |
 | Falla sin remedio | No pude {paso} · {causa} | Reintentar |
 
-El de inicio dura 20 segundos; después se puede usar `oido descartar`. Mientras graba, el indicador de la barra está encendido.
+El de inicio dura 20 segundos; después se puede usar `ecoder descartar`. Mientras graba, el indicador de la barra está encendido.
 
 ## Se acepta cuando
 

@@ -18,7 +18,7 @@ pub fn dibujar(s: Panel, mut v: ui.View<Msg>) {
             cabecera(s, t, mut v)
             raya(mut v, "raya", t)
             if !s.aviso.is_empty() { aviso(mut v, t, s.aviso, true) }
-            else if !s.error_servicio.is_empty() { aviso(mut v, t, "oido no responde: ${s.error_servicio}", false) }
+            else if !s.error_servicio.is_empty() { aviso(mut v, t, "ecoder no responde: ${s.error_servicio}", false) }
             match s.vista {
                 .Reuniones => v.row("cuerpo", ui.Box { h: .Fill }) { mut v =>
                     barra(s, t, if estrecha { 256.0 } else { 320.0 }, mut v)
@@ -301,7 +301,7 @@ priv fn quien(tr: nucleo.Transcripcion, persona: str, t: Tinta, mut v: ui.View<M
 priv fn modelos(s: Panel, t: Tinta, margen: f32, mut v: ui.View<Msg>) {
     if !s.modelos_leidos { hueco(mut v, "vacio", t, margen, "Leyendo los modelos…", ""); return }
     if !s.error_modelos.is_empty() { hueco(mut v, "vacio", t, margen, "No se pueden leer los modelos", s.error_modelos); return }
-    if s.modelos.is_empty() { hueco(mut v, "vacio", t, margen, "No hay modelos en el catálogo", "Ejecuta oido diagnostico para ver qué falta."); return }
+    if s.modelos.is_empty() { hueco(mut v, "vacio", t, margen, "No hay modelos en el catálogo", "Ejecuta ecoder diagnostico para ver qué falta."); return }
     v.scroll("modelos", ui.Box { h: .Fill }) { mut v =>
         v.col("ancho", ui.Box { max_w: 860.0, pad: ui.Insets { left: margen, right: margen, top: 8.0, bottom: 28.0 } }) { mut v =>
             grupo(s, t, "aqui", "En este equipo", true, mut v)

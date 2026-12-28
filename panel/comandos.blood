@@ -10,13 +10,13 @@ priv struct Proceso {
     leido: u64 = 0
 }
 
-pub struct Procesos { priv vivos: Vec<Proceso>, priv oido: str, priv yo: str }
+pub struct Procesos { priv vivos: Vec<Proceso>, priv ecoder: str, priv yo: str }
 
-/// `OIDO_BIN` o el `oido` que está junto a este programa.
+/// `ECODER_BIN` o el `ecoder` que está junto a este programa.
 pub fn Procesos.nuevo() -> Procesos needs { std.sys.Env, std.sys.Process } {
-    let yo = std.sys.Process.self_path() catch { _ => "oido-panel" }
-    let junto = std.path.join(std.path.parent(yo) ?? ".", "oido")
-    Procesos { vivos: Vec.new_linear<Proceso>(), oido: std.sys.Env.var_non_empty("OIDO_BIN") ?? junto, yo }
+    let yo = std.sys.Process.self_path() catch { _ => "ecoder-panel" }
+    let junto = std.path.join(std.path.parent(yo) ?? ".", "ecoder")
+    Procesos { vivos: Vec.new_linear<Proceso>(), ecoder: std.sys.Env.var_non_empty("ECODER_BIN") ?? junto, yo }
 }
 
 pub fn Procesos.hay(p: Procesos) -> bool { p.vivos.len() > 0 }
@@ -33,10 +33,10 @@ priv fn lanzar(mut p: Procesos, tarea: Tarea, programa: str, args: Vec<str>) -> 
     .None
 }
 
-/// Lanza `oido args`. Si no arranca, devuelve ya la respuesta fallida.
-pub fn Procesos.oido(mut p: Procesos, tarea: Tarea, args: Vec<str>) -> Option<Respuesta> needs { std.sys.Process } {
+/// Lanza `ecoder args`. Si no arranca, devuelve ya la respuesta fallida.
+pub fn Procesos.ecoder(mut p: Procesos, tarea: Tarea, args: Vec<str>) -> Option<Respuesta> needs { std.sys.Process } {
     for x in p.vivos { if x.tarea == tarea { return .None } }
-    let programa = p.oido.clone()
+    let programa = p.ecoder.clone()
     lanzar(mut p, tarea, programa, args)
 }
 
@@ -123,9 +123,9 @@ priv fn por_lineas(mut x: Proceso, mut mensajes: Vec<Msg>) {
     }
 }
 
-/// Al cerrar la ventana: lo pedido a `oido` sigue su curso; la búsqueda y la descarga se paran.
+/// Al cerrar la ventana: lo pedido a `ecoder` sigue su curso; la búsqueda y la descarga se paran.
 pub fn Procesos.cerrar(move p: Procesos) needs { std.sys.Process } {
-    let Procesos { vivos, oido: _, yo: _ } = move p
+    let Procesos { vivos, ecoder: _, yo: _ } = move p
     Vec.drain_with(move vivos) { move x =>
         if x.tarea is .Grabadora | .Reunion(_) | .CambiarModelo {
             let Proceso { tarea: _, hijo, salida: _, error: _, leido: _ } = move x

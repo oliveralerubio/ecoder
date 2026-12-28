@@ -1,6 +1,6 @@
 namespace grabadora
 
-/// Para probar el servicio sin el programa `oido`: sin argumentos escucha; con uno, manda esa orden.
+/// Para probar el servicio sin el programa `ecoder`: sin argumentos escucha; con uno, manda esa orden.
 pub fn main() -> u8 needs { std.sys.Host } {
     let r = nucleo.Rutas.del_entorno()
     provide { Linux } { try {

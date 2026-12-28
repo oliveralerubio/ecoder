@@ -1,47 +1,49 @@
-# oido
+# Ecoder
 
-Graba, transcribe y resume tus reuniones en segundo plano. Sin ventana, solo Linux, escrito en [Blood](https://github.com/anomalyco/blood).
+[Español](README.es.md)
 
-Detecta la llamada, graba solo, y al terminar deja en Obsidian la transcripción con el nombre de cada persona y el resumen. Se inspira en [Meetily](https://github.com/Zackriya-Solutions/meetily), pero no copia su código.
+The echo of your meetings: records, transcribes and summarizes them in the background. No window, Linux only, written in [Blood](https://github.com/anomalyco/blood).
 
+It detects the call and records on its own. When the call ends, it leaves the transcript, with each person's name, and the summary in Obsidian. Inspired by [Meetily](https://github.com/Zackriya-Solutions/meetily), with no code copied from it.
 
-## Usarlo
+The commands, notifications, notes and specs are in Spanish. The default model transcribes 14 languages, English and Spanish included.
+
+By default, audio and voices never leave your machine. Summaries are off until you choose an AI provider, which can be local. Tell people before you record them: in many places the law requires their consent.
+
+## Use it
 
 ```sh
-./instalar.sh          # compila, instala y arranca el servicio; repetirlo actualiza
-oido panel             # la ventana
-oido ayuda             # todos los comandos
+git clone https://github.com/oliveralerubio/ecoder && cd ecoder
+./instalar.sh          # builds, installs and starts the service; run it again to update
+ecoder panel           # the window
+ecoder ayuda           # every command
 ```
 
-Necesita Linux con PipeWire, una GPU con Vulkan (con la CPU también va, más lento), `curl`, `ffmpeg`, `libnotify`, `clang`, `bubblewrap` y `jq`. La configuración va en `~/.config/oido/config.toml`, y los trabajos para clasificar y resumir, en `~/.config/oido/trabajos/`.
+You need Linux with PipeWire, a GPU with Vulkan (it also runs on the CPU, more slowly), `curl`, `ffmpeg`, `libnotify`, `clang`, `bubblewrap` and `jq`. Settings live in `~/.config/ecoder/config.toml` ([every key](specs/01-arquitectura.md)), and the jobs used to classify and summarize meetings in `~/.config/ecoder/trabajos/`.
 
-## Medido
+## Measured
 
-En un Core Ultra 5 225F con RTX 5070, el 2026-12-25:
+On a Core Ultra 5 225F with an RTX 5070, on 2026-12-25:
 
-| | oido | Meetily 0.4.1 |
+| | Ecoder | Meetily 0.4.1 |
 |---|---|---|
-| Esperando | 0,002 % de un núcleo, 4 MB | 0,07 %, 359 MB |
-| Grabando | 0,14 %, 4 MB | 167 %, 1.757 MB |
+| Waiting | 0.002% of one core, 4 MB | 0.07%, 359 MB |
+| Recording | 0.14%, 4 MB | 167%, 1,757 MB |
 
-Las dos se midieron grabando en un servidor de sonido aislado, en momentos distintos. Meetily transcribe en vivo y oido al terminar: 52 minutos de reunión tardan 33 segundos, con 3 GB de GPU que se liberan al acabar.
+Both were measured recording on an isolated sound server, at different times. Meetily transcribes live and Ecoder does it at the end: a 52-minute meeting takes 33 seconds, using 3 GB of GPU memory that is freed when it finishes.
 
-## Probar
+## Test
 
 ```sh
-./construir prueba                    # lógica
-panel/construir test panel            # ventana, sin abrirla (con blood en el PATH)
-pruebas/e2e.sh                        # llamada falsa completa: graba, transcribe, reconoce, avisa y se recupera de un corte
+./construir prueba                    # logic
+panel/construir test panel            # the window, without opening it (needs blood in PATH)
+pruebas/e2e.sh                        # a full fake call: records, transcribes, recognizes, notifies and recovers from a crash
 ```
 
-## Specs
+## Design
 
-| Spec | Qué define |
-|---|---|
-| [00 Producto](specs/00-producto.md) | Qué hace, qué no hace y cuánto puede consumir |
-| [01 Arquitectura](specs/01-arquitectura.md) | Los dos programas, archivos, dependencias y riesgos |
-| [02 Grabación](specs/02-grabacion.md) | Detectar llamadas, grabar, avisar y recuperarse de fallos |
-| [03 Transcripción](specs/03-transcripcion.md) | Cohere, Whisper y demás modelos; descargas y APIs de pago |
-| [04 Personas](specs/04-personas.md) | Separar voces y ponerles nombre |
-| [05 Resumen](specs/05-resumen.md) | Resumen con IA y nota en Obsidian |
-| [06 Plan](specs/06-plan.md) | Entregas en orden y cómo se comprueba cada una |
+The [specs](specs/) define what it does, how it is built and what is still unverified.
+
+## License
+
+[MIT](LICENSE). The libraries and models downloaded when you install or use it have their own licenses.

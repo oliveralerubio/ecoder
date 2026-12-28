@@ -1,17 +1,17 @@
 # 06 · Plan
 
-**Estado (2026-12-25):** entregas 1 a 5 hechas. La 6 está a medias: `oido` ya es el que graba y Meetily sigue instalado, sin automatización, hasta pasar una semana de reuniones reales.
+**Estado (2026-12-25):** entregas 1 a 5 hechas. La 6 está a medias: `ecoder` ya es el que graba y Meetily sigue instalado, sin automatización, hasta pasar una semana de reuniones reales.
 
 Cada entrega sirve por sí sola y se comprueba antes de empezar la siguiente. Meetily sigue instalado hasta el final.
 
 | # | Entrega | Incluye | Al terminar |
 |---|---|---|---|
 | 1 | Grabadora | Servicio, detección, dos pistas, avisos, F10, recuperación, instalador, unidades de systemd | Graba sola, en paralelo con Meetily |
-| 2 | Transcripción local | `oido-motor`, Cohere, catálogo, descargas, eco, copia para el resumen actual | El resumen de Obsidian sale de `oido` |
+| 2 | Transcripción local | `ecoder-motor`, Cohere, catálogo, descargas, eco, copia para el resumen actual | El resumen de Obsidian sale de `ecoder` |
 | 3 | Personas | Separar, reconocer, preguntar, calibrar umbrales | Las notas dicen quién habló |
 | 4 | APIs de pago | Cohere y compatibles con OpenAI | Se puede elegir la nube |
 | 5 | Resumen en Blood | Port de `reunion-recap` | Todo en Blood |
-| 6 | Relevo | Retirar Meetily y sus scripts; barra, F10 y reglas de ventana apuntan a `oido` | Una sola herramienta |
+| 6 | Relevo | Retirar Meetily y sus scripts; barra, F10 y reglas de ventana apuntan a `ecoder` | Una sola herramienta |
 
 La entrega 6 exige una semana de reuniones reales sin perder ninguna. Las grabaciones viejas de Meetily no se borran.
 

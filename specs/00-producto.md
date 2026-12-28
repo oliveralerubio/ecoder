@@ -2,12 +2,12 @@
 
 ## Qué resuelve
 
-Las apps de reuniones giran alrededor de una ventana. `oido` es un servicio: no se abre, no se mira y solo habla cuando hace falta.
+Las apps de reuniones giran alrededor de una ventana. `ecoder` es un servicio: no se abre, no se mira y solo habla cuando hace falta.
 
 ## Flujo normal
 
-1. Empieza una llamada. A los 12 segundos `oido` ya está grabando y avisa: «Grabando · Google Meet», con el botón **Descartar**.
-2. La llamada termina. `oido` deja de grabar y procesa el audio en la GPU.
+1. Empieza una llamada. A los 12 segundos `ecoder` ya está grabando y avisa: «Grabando · Google Meet», con el botón **Descartar**.
+2. La llamada termina. `ecoder` deja de grabar y procesa el audio en la GPU.
 3. Avisa: «Reunión lista», con un botón que abre la nota de Obsidian.
 4. Si oyó a alguien que no conoce, lo pregunta una vez. Desde entonces lo reconoce.
 
@@ -33,26 +33,24 @@ Transcripción en vivo, una ventana que haya que tener abierta, bots que entran 
 ## Comandos
 
 ```
-oido                          empieza o termina una grabación (F10)
-oido estado [--json]          qué está haciendo; sale con 0 si graba y con 1 si no
-oido descartar                borra la grabación en curso
-oido lista                    últimas reuniones y su estado
-oido importar ARCHIVO         procesa un audio externo
-oido procesar ID [--modelo M] repite la transcripción de una reunión
-oido resumir ID                repite solo el resumen
-oido asignar ID PARTE TRABAJO pone el trabajo de una reunión
-oido resumir ID               repite solo el resumen
-oido asignar ID PARTE TRABAJO pone el trabajo de una reunión
-oido modelos [listar|descargar|usar|borrar] [M]
-oido voces [listar|nombrar|unir|borrar]
-oido panel                    abre la ventana
-oido diagnostico              comprueba audio, GPU, modelos, claves y versiones
-oido escuchar                 el servicio (lo arranca systemd)
+ecoder                          empieza o termina una grabación (F10)
+ecoder estado [--json]          qué está haciendo; sale con 0 si graba y con 1 si no
+ecoder descartar                borra la grabación en curso
+ecoder lista                    últimas reuniones y su estado
+ecoder importar ARCHIVO         procesa un audio externo
+ecoder procesar ID [--modelo M] repite la transcripción de una reunión
+ecoder resumir ID               repite solo el resumen
+ecoder asignar ID PARTE TRABAJO pone el trabajo de una reunión
+ecoder modelos [listar|descargar|usar|borrar] [M]
+ecoder voces [listar|nombrar|unir|borrar]
+ecoder panel                    abre la ventana
+ecoder diagnostico              comprueba audio, GPU, modelos, claves y versiones
+ecoder escuchar                 el servicio (lo arranca systemd)
 ```
 
 ## Panel
 
-`oido panel` abre una ventana nativa hecha con `ui` de Blood. Es opcional: todo funciona sin ella y al cerrarla no queda nada en memoria. Muestra las reuniones con su estado y transcripción, permite decir quién es cada voz, elegir y descargar modelos, y empezar, terminar o descartar una grabación. Solo lee los archivos y llama a los comandos: no tiene lógica propia.
+`ecoder panel` abre una ventana nativa hecha con `ui` de Blood. Es opcional: todo funciona sin ella y al cerrarla no queda nada en memoria. Muestra las reuniones con su estado y transcripción, permite decir quién es cada voz, elegir y descargar modelos, y empezar, terminar o descartar una grabación. Solo lee los archivos y llama a los comandos: no tiene lógica propia.
 
 ## Límites de consumo
 

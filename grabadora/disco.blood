@@ -1,6 +1,6 @@
 namespace grabadora
 
-priv fn anotar_fallo(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("oido: $s") }
+priv fn anotar_fallo(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("ecoder: $s") }
 
 /// Cierra las reuniones que se quedaron a medias en un corte; las de menos de `minimo_ms` se borran.
 /// Solo con el candado puesto: si hay un servicio vivo, la reunión que graba también está en `grabando`.

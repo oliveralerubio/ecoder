@@ -14,7 +14,7 @@ Implementaciones: `Local` (transcribe.cpp), `ApiCohere`, `ApiOpenAI` y `Falso` p
 
 ## Modelos locales
 
-Sirve cualquier modelo de transcripción del catálogo de transcribe.cpp 0.6.0: Cohere, Whisper, Parakeet, Canary, Qwen3-ASR, Voxtral, Granite y más. No se mantiene una lista propia: `oido` lee el `catalog.db` que publica cada versión, con tamaños, idiomas, licencia, precisión y funciones.
+Sirve cualquier modelo de transcripción del catálogo de transcribe.cpp 0.6.0: Cohere, Whisper, Parakeet, Canary, Qwen3-ASR, Voxtral, Granite y más. No se mantiene una lista propia: `ecoder` lee el `catalog.db` que publica cada versión, con tamaños, idiomas, licencia, precisión y funciones.
 
 | Modelo | Descarga | Para qué |
 |---|---|---|
@@ -23,11 +23,11 @@ Sirve cualquier modelo de transcripción del catálogo de transcribe.cpp 0.6.0: 
 | `whisper-large-v3` | según catálogo | Cuando importe el vocabulario propio |
 | `parakeet-tdt-0.6b-v3` | según catálogo | Alternativa ligera que admite vocabulario |
 
-Cohere 2.0 tiene licencia Apache 2.0, 14 idiomas (con español e inglés), detección automática de idioma y tiempo por palabra. **No admite vocabulario propio**: con él, `vocabulario` se pasa al resumen para corregir nombres, y `oido modelos usar` lo advierte.
+Cohere 2.0 tiene licencia Apache 2.0, 14 idiomas (con español e inglés), detección automática de idioma y tiempo por palabra. **No admite vocabulario propio**: con él, `vocabulario` se pasa al resumen para corregir nombres, y `ecoder modelos usar` lo advierte.
 
 ### Descargar
 
-- `oido modelos descargar M[/cuantización]`. Por defecto Q8_0.
+- `ecoder modelos descargar M[/cuantización]`. Por defecto Q8_0.
 - Viene de Hugging Face, fijado a un commit. Continúa si se corta, comprueba tamaño y SHA-256 (lo da la API de Hugging Face para ese commit) y solo entonces se renombra a su sitio.
 - Antes comprueba el disco y muestra tamaño y licencia.
 - La primera vez, el servicio descarga solo el modelo por defecto y los de voces.
@@ -73,7 +73,7 @@ clave = "env:OTRO_API_KEY"
 - Cada trozo terminado se guarda: un reintento no se vuelve a pagar.
 - 429 y 5xx: reintenta respetando `Retry-After`. 401 y 403: avisa enseguida, sin reintentar.
 - `clave` admite `env:` y `cmd:`. Una clave escrita directamente en el archivo es un error. Nunca aparece en registros ni en los argumentos de un proceso.
-- `oido lista` muestra los minutos enviados a cada proveedor en el mes.
+- `ecoder lista` muestra los minutos enviados a cada proveedor en el mes.
 
 ## Se acepta cuando
 

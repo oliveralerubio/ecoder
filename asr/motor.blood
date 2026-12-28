@@ -46,7 +46,7 @@ priv fn comprobar_tamanos() needs { Transcribe, Memoria } fails { nucleo.ErrorMo
     for e in esperados {
         let real = Transcribe.tamano(e.0).to_u64()
         if real != e.1 {
-            fail permanente("libtranscribe.so ${de_c(Transcribe.version())} no es la versión 0.6.0 con la que se hizo oido (estructura ${e.0}: $real bytes en vez de ${e.1}). Ejecuta dependencias.sh")
+            fail permanente("libtranscribe.so ${de_c(Transcribe.version())} no es la versión 0.6.0 con la que se hizo ecoder (estructura ${e.0}: $real bytes en vez de ${e.1}). Ejecuta dependencias.sh")
         }
     }
 }

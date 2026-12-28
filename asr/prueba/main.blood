@@ -1,4 +1,4 @@
-/// Prueba a mano con modelos, GPU y red reales. No se instala con `oido`.
+/// Prueba a mano con modelos, GPU y red reales. No se instala con `ecoder`.
 namespace asr.prueba
 
 priv const USO: str = "uso: prueba listar | descargar M | borrar M | voces WAV [cpu] | reunion WAV M | transcribir WAV M[,M…] IDIOMA [cpu] [término…]"

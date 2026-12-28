@@ -1,4 +1,4 @@
-/// Lo que el panel lee: reuniones, transcripción, nota y las respuestas del programa `oido`.
+/// Lo que el panel lee: reuniones, transcripción, nota y las respuestas del programa `ecoder`.
 namespace panel
 
 /// Una reunión con sus textos ya hechos, para no formatear fechas en cada cuadro.

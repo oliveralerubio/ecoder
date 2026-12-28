@@ -1,4 +1,4 @@
-/// El programa `oido-motor`: transcribe, reconoce a las personas, resume y termina.
+/// El programa `ecoder-motor`: transcribe, reconoce a las personas, resume y termina.
 Package {
     name: "motor"
     entry: "motor.main"

@@ -31,7 +31,7 @@ Dos personas de la misma reunión nunca reciben el mismo nombre: se queda con é
 
 - Un aviso por voz nueva, como mucho 3 por reunión, empezando por quien más habló.
 - Muestra una frase suya y sugiere nombres de los invitados del calendario a esa hora.
-- «Otro» abre el selector de texto del escritorio. `oido voces nombrar` hace lo mismo, y con `--oir` reproduce un trozo.
+- «Otro» abre el selector de texto del escritorio. `ecoder voces nombrar` hace lo mismo, y con `--oir` reproduce un trozo.
 - Si se ignora, no insiste en esa reunión. Vuelve a preguntar si la voz aparece en otra.
 - Al poner un nombre se corrigen las transcripciones donde salió esa voz. En las notas de Obsidian solo se cambia la etiqueta de quien habla, nunca texto editado a mano.
 
@@ -40,7 +40,7 @@ Dos personas de la misma reunión nunca reciben el mismo nombre: se queda con é
 - `voces.json`: identificador, nombre, hasta 5 huellas por persona y el modelo que las hizo. No guarda audio.
 - Solo se añade una huella si alguien confirmó el nombre o la similitud pasa de 0,80. Así un error no contamina el perfil.
 - Al cambiar el modelo de huellas, se recalculan con el audio que se conserve. Si no queda audio, se vuelve a preguntar.
-- `oido voces borrar` elimina la huella y deja el nombre ya escrito. `oido voces unir` junta dos perfiles de la misma persona.
+- `ecoder voces borrar` elimina la huella y deja el nombre ya escrito. `ecoder voces unir` junta dos perfiles de la misma persona.
 
 ## Se acepta cuando
 

@@ -94,7 +94,7 @@ priv fn nuevos_de(c: ContextoNuevo, i: u64) -> Vec<str> {
 priv fn ampliar_contexto(t: Trabajos, w: Trabajo, r: Recap, nota: str) -> u64 needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
     let ruta = ruta_contexto(t, w)
     let texto = if existe(ruta) { leer(ruta)? } else {
-        let s = "# ${w.nombre} - Contexto\n\nBase de conocimientos de ${w.nombre}. La amplía sola cada resumen de reunión (oido) y sirve para reconocer de qué trabajo es cada reunión. Puedes editarla a mano: corrige o borra lo que no sirva.\n\n"
+        let s = "# ${w.nombre} - Contexto\n\nBase de conocimientos de ${w.nombre}. La amplía sola cada resumen de reunión (ecoder) y sirve para reconocer de qué trabajo es cada reunión. Puedes editarla a mano: corrige o borra lo que no sirva.\n\n"
         for x in SECCIONES { s.push("## $x\n\n") }
         s
     }

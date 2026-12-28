@@ -65,13 +65,13 @@ priv fn cola(r: nucleo.Rutas) -> u8 needs { std.sys.Host, asr.Nativo, nube.Http,
         let .Some(m) = siguiente else { break }
         // Se vuelve a leer en cada vuelta: la configuración puede haber cambiado mientras tanto.
         let paso = if m.estado == "grabada" { "transcribir" } else { "resumir" }
-        std.sys.Stdio.eprintln("oido: $paso ${m.id}")
+        std.sys.Stdio.eprintln("ecoder: $paso ${m.id}")
         let hecho = try { dar_paso(m, r)? }
         let n = match hecho {
             .Ok(_) => avanzada(m, if m.estado == "grabada" { .Transcrita } else { .Resumida })
             .Err(e) => tras_fallo(m, paso, e, ahora())
         }
-        if !n.error.is_empty() { std.sys.Stdio.eprintln("oido: $paso ${m.id}: ${n.error}") }
+        if !n.error.is_empty() { std.sys.Stdio.eprintln("ecoder: $paso ${m.id}: ${n.error}") }
         // La reunión se pudo borrar o mandar repetir mientras se procesaba: entonces manda lo que hay en disco.
         if (try nucleo.Reunion.leer(r, m.id)) is .Ok(x) && x == m { n.guardar(r)? }
     }
@@ -94,7 +94,7 @@ priv fn resumir(m: nucleo.Reunion, r: nucleo.Rutas, c: nucleo.Config) needs { st
         let .Some(p) = c.proveedor(c.resumen) else { fail mal("no hay [proveedor.${c.resumen}]") }
         let acceso = nube.Acceso.abrir(p)?
         let res = provide { nube.RedactorApi(nube.Encargo { acceso, modelo: c.resumen_modelo.clone() }) } { resumen.resumir(m, t, r, c)? }
-        for a in res.avisos { std.sys.Stdio.eprintln("oido: resumen de ${m.id}: $a") }
+        for a in res.avisos { std.sys.Stdio.eprintln("ecoder: resumen de ${m.id}: $a") }
         if !res.notas.is_empty() {
             fin.titulo = res.notas[0].titulo.clone()
             fin.nota = res.notas[0].ruta.clone()

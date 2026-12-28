@@ -9,7 +9,7 @@ priv fn ffmpeg(args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.
 @tag("real")
 test "ffmpeg lee lo que escribimos, entero o cortado, y leemos lo suyo" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("oido-audio")?
+        let t = std.r#test.TempDir.with_prefix("ecoder-audio")?
         defer std.r#test.TempDir.close_quiet(move t)
         let v = onda(200_000)
         let ruta = t.join("a.flac")?
@@ -32,7 +32,7 @@ test "ffmpeg lee lo que escribimos, entero o cortado, y leemos lo suyo" {
 @tag("real")
 test "dos horas se leen en segundos" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("oido-audio")?
+        let t = std.r#test.TempDir.with_prefix("ecoder-audio")?
         defer std.r#test.TempDir.close_quiet(move t)
         let ruta = t.join("largo.flac")?
         let _ = ffmpeg(["-v", "error", "-f", "lavfi", "-i", "anoisesrc=r=16000:a=0.05:d=7200", "-c:a", "flac", "-sample_fmt", "s16", ruta.clone()])?

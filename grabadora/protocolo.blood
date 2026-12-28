@@ -255,7 +255,7 @@ priv fn Pulso.respuesta(mut p: Pulso, e: Espera, d: [u8], mut l: Lector) fails {
             if (l.u32(d)? & 0xffff) < 34 { fail MalMensaje { en: l.pos } }
             let c = std.bytes.Bytes.new()
             poner_propiedades(mut c, [
-                ("application.name", "oido"), ("application.process.binary", "oido"), ("application.icon_name", "audio-input-microphone")
+                ("application.name", "ecoder"), ("application.process.binary", "ecoder"), ("application.icon_name", "audio-input-microphone")
             ])
             p.pedir(C_NOMBRE, .Nombre, c)
         }

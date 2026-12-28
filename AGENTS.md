@@ -1,4 +1,4 @@
-# oido
+# ecoder
 
 - Lee `specs/` antes de escribir código. Si el código tiene que apartarse de un spec, cambia el spec en el mismo commit.
 - Blood puro: no hay C en el repo. Las bibliotecas nativas se declaran con `extern service`. Toda ventana usa `ui` de Blood.

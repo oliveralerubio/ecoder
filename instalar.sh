@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Compila e instala oido para este usuario. Repetirlo actualiza; `./instalar.sh quitar` lo retira y conserva los datos.
+# Compila e instala ecoder para este usuario. Repetirlo actualiza; `./instalar.sh quitar` lo retira y conserva los datos.
 set -euo pipefail
 cd "$(dirname "$0")"
-sitio="$HOME/.local/lib/oido"
+sitio="$HOME/.local/lib/ecoder"
 unidades="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 if [ "${1:-}" = quitar ]; then
-  systemctl --user disable --now oido.service 2>/dev/null || true
-  rm -f "$unidades/oido.service" "$HOME/.local/bin/oido" "$HOME/.local/share/applications/oido.desktop"
+  systemctl --user disable --now ecoder.service 2>/dev/null || true
+  rm -f "$unidades/ecoder.service" "$HOME/.local/bin/ecoder" "$HOME/.local/share/applications/ecoder.desktop"
   rm -rf "$sitio"
   systemctl --user daemon-reload
-  echo "oido retirado. Tus reuniones siguen en ~/.local/share/oido."
+  echo "ecoder retirado. Tus reuniones siguen en ~/.local/share/ecoder."
   exit
 fi
 for p in curl ffmpeg notify-send clang bwrap jq; do command -v "$p" >/dev/null || { echo "Falta $p" >&2; exit 1; }; done
@@ -23,7 +23,7 @@ if [ ! -e "$HOME/.local/wgpu-native/lib/libwgpu_native.so" ]; then
   mkdir -p "$HOME/.local/wgpu-native"; bsdtar xf "$t/w.zip" -C "$HOME/.local/wgpu-native"; rm -rf "$t"
 fi
 ./construir
-if [ "$(destino/oido estado --json 2>/dev/null | jq -r .grabando)" = true ]; then
+if [ "$(destino/ecoder estado --json 2>/dev/null | jq -r .grabando)" = true ]; then
   echo "Hay una reunión grabándose: vuelve a instalar cuando termine." >&2; exit 1
 fi
 # Se cambia la carpeta entera de una vez: nunca queda una mezcla de versiones.
@@ -32,15 +32,15 @@ rm -rf "$sitio.nuevo" "$sitio.viejo"; mkdir -p "$(dirname "$sitio")"; cp -r dest
 mv "$sitio.nuevo" "$sitio"; rm -rf "$sitio.viejo"
 mkdir -p "$HOME/.local/bin" "$unidades" "$HOME/.local/share/applications"
 # Un lanzador y no un enlace: los programas buscan a sus hermanos junto a sí mismos.
-printf '#!/bin/sh\nexec "$HOME/.local/lib/oido/oido" "$@"\n' > "$HOME/.local/bin/oido"; chmod +x "$HOME/.local/bin/oido"
-cat > "$unidades/oido.service" <<'E'
+printf '#!/bin/sh\nexec "$HOME/.local/lib/ecoder/ecoder" "$@"\n' > "$HOME/.local/bin/ecoder"; chmod +x "$HOME/.local/bin/ecoder"
+cat > "$unidades/ecoder.service" <<'E'
 [Unit]
-Description=oido: graba y transcribe las reuniones en segundo plano
+Description=ecoder: graba y transcribe las reuniones en segundo plano
 After=pipewire-pulse.service graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
-ExecStart=%h/.local/lib/oido/oido escuchar
+ExecStart=%h/.local/lib/ecoder/ecoder escuchar
 Restart=always
 RestartSec=3
 # Al parar, el servicio cierra bien la grabación en curso.
@@ -50,17 +50,17 @@ UMask=0077
 [Install]
 WantedBy=graphical-session.target
 E
-cat > "$HOME/.local/share/applications/oido.desktop" <<E
+cat > "$HOME/.local/share/applications/ecoder.desktop" <<E
 [Desktop Entry]
 Type=Application
-Name=oido
+Name=ecoder
 Comment=Tus reuniones, transcritas y resumidas
-Exec=$sitio/oido panel
+Exec=$sitio/ecoder panel
 Icon=audio-input-microphone
 Categories=AudioVideo;Office;
 E
 systemctl --user daemon-reload
-systemctl --user enable oido.service >/dev/null 2>&1
-systemctl --user restart oido.service
+systemctl --user enable ecoder.service >/dev/null 2>&1
+systemctl --user restart ecoder.service
 sleep 1
-"$HOME/.local/bin/oido" diagnostico
+"$HOME/.local/bin/ecoder" diagnostico

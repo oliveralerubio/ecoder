@@ -33,7 +33,7 @@ pub enum Pedido {
     Refrescar
     /// Leer la transcripción de la reunión elegida.
     Abrir
-    Oido { tarea: Tarea, args: Vec<str> }
+    Ecoder { tarea: Tarea, args: Vec<str> }
     Buscar { texto: str }
     Nota { ruta: str }
     Tema
@@ -153,8 +153,8 @@ pub fn Panel.nuevo(oscuro: bool) -> Panel {
     }
 }
 
-priv fn orden_estado() -> Pedido { .Oido { tarea: .Estado, args: ["estado", "--json"] } }
-priv fn orden_modelos() -> Pedido { .Oido { tarea: .Modelos, args: ["modelos", "listar", "--json"] } }
+priv fn orden_estado() -> Pedido { .Ecoder { tarea: .Estado, args: ["estado", "--json"] } }
+priv fn orden_modelos() -> Pedido { .Ecoder { tarea: .Modelos, args: ["modelos", "listar", "--json"] } }
 
 pub fn Panel.haciendo(s: Panel, t: Tarea) -> bool { s.ocupado.contains(t) }
 
@@ -162,7 +162,7 @@ priv fn pedir(mut s: Panel, tarea: Tarea, args: Vec<str>) {
     if s.ocupado.contains(tarea) { return }
     s.ocupado.push(tarea.clone())
     s.aviso = ""
-    s.pedidos.push(.Oido { tarea: tarea.clone(), args: args.clone() })
+    s.pedidos.push(.Ecoder { tarea: tarea.clone(), args: args.clone() })
 }
 
 pub fn Panel.ficha(s: Panel) -> Option<view Ficha> {
@@ -299,7 +299,7 @@ priv fn recibir(mut s: Panel, r: Respuesta) {
     s.ocupado.retain { t => t != r.tarea }
     let causa = primera_linea(r.error)
     match r.tarea {
-        // `oido estado` sale con 1 si no graba: lo que cuenta es su respuesta.
+        // `ecoder estado` sale con 1 si no graba: lo que cuenta es su respuesta.
         .Estado => match leer_estado(r.salida) {
             .Some(e) => { s.servicio = e.clone(); s.error_servicio = "" }
             .None => { s.servicio = Servicio {}; s.error_servicio = if causa.is_empty() { "el servicio no responde" } else { causa } }
@@ -308,19 +308,19 @@ priv fn recibir(mut s: Panel, r: Respuesta) {
             s.modelos_leidos = true
             match leer_modelos(r.salida) {
                 .Some(m) if r.bien => { s.modelos = m.clone(); s.error_modelos = "" }
-                _ => s.error_modelos = if causa.is_empty() { "La respuesta de oido no se entiende." } else { causa }
+                _ => s.error_modelos = if causa.is_empty() { "La respuesta de ecoder no se entiende." } else { causa }
             }
         }
         .Buscar => s.buscando = false
         .Tema => { if r.bien { s.oscuro = !r.salida.contains("light") && !r.salida.contains("default") } }
         .Grabadora | .Reunion(_) => {
-            if !r.bien { s.aviso = if causa.is_empty() { "oido no pudo hacerlo y no dijo por qué." } else { causa } }
+            if !r.bien { s.aviso = if causa.is_empty() { "ecoder no pudo hacerlo y no dijo por qué." } else { causa } }
             s.pedidos.push(orden_estado())
             s.pedidos.push(.Refrescar)
         }
         .Descarga | .CambiarModelo => {
             if r.tarea is .Descarga { s.descarga = .None }
-            if !r.bien { s.aviso = if causa.is_empty() { "oido no pudo hacerlo y no dijo por qué." } else { causa } }
+            if !r.bien { s.aviso = if causa.is_empty() { "ecoder no pudo hacerlo y no dijo por qué." } else { causa } }
             s.pedidos.push(orden_modelos())
         }
     }

@@ -5,7 +5,7 @@ pub struct ErrorDisco { causa: str }
 
 priv fn io(e: std.sys.IoError) -> ErrorDisco { ErrorDisco { causa: "${e.path}: ${std.sys.IoKind.message(e.kind)}" } }
 
-/// Carpetas de `oido`. Las variables `OIDO_DATOS` y `OIDO_CONFIG` las cambian (pruebas).
+/// Carpetas de `ecoder`. Las variables `ECODER_DATOS` y `ECODER_CONFIG` las cambian (pruebas).
 pub struct Rutas {
     pub datos: str
     pub config: str
@@ -18,9 +18,9 @@ pub fn Rutas.del_entorno() -> Rutas needs { std.sys.Env } {
     let conf = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$casa/.config"
     let ejec = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
     Rutas {
-        datos: std.sys.Env.var("OIDO_DATOS") ?? "$datos/oido"
-        config: std.sys.Env.var("OIDO_CONFIG") ?? "$conf/oido"
-        ejecucion: std.sys.Env.var("OIDO_EJECUCION") ?? ejec
+        datos: std.sys.Env.var("ECODER_DATOS") ?? "$datos/ecoder"
+        config: std.sys.Env.var("ECODER_CONFIG") ?? "$conf/ecoder"
+        ejecucion: std.sys.Env.var("ECODER_EJECUCION") ?? ejec
     }
 }
 
@@ -28,7 +28,7 @@ pub fn Rutas.reuniones(r: Rutas) -> str { "${r.datos}/reuniones" }
 pub fn Rutas.reunion(r: Rutas, id: str) -> str { "${r.datos}/reuniones/$id" }
 pub fn Rutas.modelos(r: Rutas) -> str { "${r.datos}/modelos" }
 pub fn Rutas.voces(r: Rutas) -> str { "${r.datos}/voces/voces.json" }
-pub fn Rutas.socket(r: Rutas) -> str { "${r.ejecucion}/oido.sock" }
+pub fn Rutas.socket(r: Rutas) -> str { "${r.ejecucion}/ecoder.sock" }
 pub fn Rutas.pista(r: Rutas, id: str, pista: str) -> str { "${r.datos}/reuniones/$id/$pista.flac" }
 
 /// Un id es una sola carpeta: evita que `../` de la línea de comandos salga de `reuniones`.

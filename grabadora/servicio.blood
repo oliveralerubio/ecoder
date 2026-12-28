@@ -7,17 +7,17 @@ pub struct Ajustes {
     pub minimo_disco: u64 = 2_000_000_000
 }
 
-/// `OIDO_PRUEBA_TIEMPOS`: detección, sin micrófono, silencio manual, silencio en llamada y mínimo, en
-/// milisegundos y separados por comas. `OIDO_PRUEBA_DISCO`: bytes libres mínimos.
+/// `ECODER_PRUEBA_TIEMPOS`: detección, sin micrófono, silencio manual, silencio en llamada y mínimo, en
+/// milisegundos y separados por comas. `ECODER_PRUEBA_DISCO`: bytes libres mínimos.
 pub fn Ajustes.del_entorno() -> Ajustes needs { std.sys.Env } {
     let a = Ajustes {}
     let v: Vec<u64> = []
-    for x in (std.sys.Env.var("OIDO_PRUEBA_TIEMPOS") ?? "").split(",") {
+    for x in (std.sys.Env.var("ECODER_PRUEBA_TIEMPOS") ?? "").split(",") {
         let n: Option<u64> = try std.num.parse_u64(x)
         if n is .Some(n) { v.push(n) }
     }
     if v.len() == 5 { a.tiempos = Tiempos { deteccion_ms: v[0], sin_mic_ms: v[1], silencio_manual_ms: v[2], silencio_llamada_ms: v[3], minimo_ms: v[4] } }
-    if std.sys.Env.var("OIDO_PRUEBA_DISCO") is .Some(x) { a.minimo_disco = std.num.parse_u64(x) ?? a.minimo_disco }
+    if std.sys.Env.var("ECODER_PRUEBA_DISCO") is .Some(x) { a.minimo_disco = std.num.parse_u64(x) ?? a.minimo_disco }
     a
 }
 
@@ -87,12 +87,12 @@ priv fn pared_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1
 priv fn texto_io(e: std.sys.IoError) -> str { "${e.path}: ${std.sys.IoKind.message(e.kind)}" }
 
 /// Escucha hasta recibir TERM o INT. Solo puede haber uno por usuario: si ya hay otro, falla.
-/// `motor` es la ruta de `oido-motor`; vacía, el que está junto a este programa (o `OIDO_MOTOR`).
+/// `motor` es la ruta de `ecoder-motor`; vacía, el que está junto a este programa (o `ECODER_MOTOR`).
 pub fn servicio(rutas: nucleo.Rutas, config: nucleo.Config, motor: str = "")
     needs { std.sys.Host, Linux } fails { ErrorServicio } {
     try { nucleo.carpeta_privada(rutas.datos)?; nucleo.carpeta_privada(rutas.reuniones())? } catch { nucleo.ErrorDisco { causa } => fail ErrorServicio { causa } }
-    let candado = try { std.sys.Fs.try_lock_path("${rutas.ejecucion}/oido.lock")? } catch { e => fail ErrorServicio { causa: texto_io(e) } }
-    let .Some(candado) = candado else { fail ErrorServicio { causa: "oido ya está escuchando." } }
+    let candado = try { std.sys.Fs.try_lock_path("${rutas.ejecucion}/ecoder.lock")? } catch { e => fail ErrorServicio { causa: texto_io(e) } }
+    let .Some(candado) = candado else { fail ErrorServicio { causa: "ecoder ya está escuchando." } }
     let r = try escuchar(rutas, config, motor)
     std.sys.Fs.Lock.release(move candado)
     if r is .Err(e) { fail ErrorServicio { causa: texto_io(e) } }
@@ -153,9 +153,9 @@ priv fn escuchar(rutas: nucleo.Rutas, config: nucleo.Config, motor: str) needs {
 
 priv fn elegir_motor(motor: str) -> str needs { std.sys.Env, std.sys.Process } {
     if !motor.is_empty() { return motor.clone() }
-    if std.sys.Env.var_non_empty("OIDO_MOTOR") is .Some(m) { return m.clone() }
+    if std.sys.Env.var_non_empty("ECODER_MOTOR") is .Some(m) { return m.clone() }
     let yo = std.sys.Process.self_path() ?? ""
-    std.path.join(std.path.parent(yo) ?? ".", "oido-motor")
+    std.path.join(std.path.parent(yo) ?? ".", "ecoder-motor")
 }
 
 priv fn ruta_sonido() -> str needs { std.sys.Env } {
@@ -564,7 +564,7 @@ priv fn Servicio.termina_hijo(mut s: Servicio, fd: u64) needs { std.sys.Host, Li
         .Elegir { pregunta } => {
             let n = std.num.parse_u64(boton) catch { _ => return }
             if n >= pregunta.respuestas.len() { return }
-            let c = std.sys.command(std.path.join(std.path.parent(s.motor) ?? ".", "oido"))
+            let c = std.sys.command(std.path.join(std.path.parent(s.motor) ?? ".", "ecoder"))
             for x in pregunta.respuestas[n].orden { std.sys.arg(mut c, x) }
             s.lanzar(c, .Suelto, 60 * MINUTO)
         }

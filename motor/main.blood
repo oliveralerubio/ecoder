@@ -58,7 +58,7 @@ priv fn modelos(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host } fails { 
         }
         return
     }
-    let .Some(nombre) = args.get_cloned(1) else { fail no("Falta el modelo: oido modelos $orden MODELO") }
+    let .Some(nombre) = args.get_cloned(1) else { fail no("Falta el modelo: ecoder modelos $orden MODELO") }
     let e = catalogo.elegir(nombre)?
     match orden {
         "descargar" => {
@@ -72,7 +72,7 @@ priv fn modelos(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host } fails { 
         }
         "usar" => {
             if !e.ficha.transcribe { fail no("$nombre no transcribe.") }
-            if !e.instalado(r) { fail no("Descárgalo antes: oido modelos descargar $nombre") }
+            if !e.instalado(r) { fail no("Descárgalo antes: ecoder modelos descargar $nombre") }
             fijar(r, "transcripcion.modelo", nombre)?
             if c.motor != "local" { fijar(r, "transcripcion.motor", "local")? }
             if !c.vocabulario.is_empty() && !e.ficha.vocabulario { std.sys.Stdio.eprintln("Este modelo no admite vocabulario: se usará solo al resumir.") }
@@ -88,7 +88,7 @@ priv fn voces(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host } fails { Av
         for v in personas.cargar(r)?.voces { decir("${v.id}  ${if v.nombre.is_empty() { "(sin nombre)" } else { v.nombre }}") }
         return
     }
-    let .Some(id) = args.get_cloned(1) else { fail no("Falta la voz: oido voces $orden VOZ") }
+    let .Some(id) = args.get_cloned(1) else { fail no("Falta la voz: ecoder voces $orden VOZ") }
     // El nombre de antes, por reunión: las notas se corrigen a partir de él.
     let antes: Vec<(str, str, bool)> = []
     let otra = args.get_cloned(2) ?? ""
@@ -108,7 +108,7 @@ priv fn voces(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host } fails { Av
             let _ = personas.borrar(r, id)?
             return
         }
-        _ => fail no("Uso: oido voces nombrar VOZ NOMBRE | unir VOZ OTRA | borrar VOZ")
+        _ => fail no("Uso: ecoder voces nombrar VOZ NOMBRE | unir VOZ OTRA | borrar VOZ")
     }
     let nuevo = ""
     for v in personas.cargar(r)?.voces { if v.id == id { nuevo = v.nombre.clone() } }
@@ -165,7 +165,7 @@ priv fn importar(ruta: str, r: nucleo.Rutas) needs { std.sys.Host } fails { Avis
 }
 
 priv fn asignar(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host, resumen.Programas } fails { Aviso, nucleo.ErrorMotor, nucleo.ErrorDisco } {
-    if args.len() != 3 { fail no("Uso: oido asignar ID PARTE TRABAJO") }
+    if args.len() != 3 { fail no("Uso: ecoder asignar ID PARTE TRABAJO") }
     let m = nucleo.Reunion.leer(r, args[0])?
     let parte = std.num.parse_u64(args[1]) catch { _ => fail no("PARTE es 0 o 1") }
     let res = resumen.asignar(m, parte, args[2], nucleo.Transcripcion.leer(r, m.id)?, r, config(r)?)?
@@ -232,7 +232,7 @@ priv fn correr(args: Vec<str>) -> u8 needs { std.sys.Host, asr.Nativo, nube.Http
         "resumir" if resto.len() == 1 => repetir(resto[0], .Transcrita, "", r)?
         "asignar" => asignar(resto, r)?
         "diagnostico" => return diagnostico(r)
-        _ => fail no("Orden incompleta. Mira oido ayuda.")
+        _ => fail no("Orden incompleta. Mira ecoder ayuda.")
     }
     0
 }

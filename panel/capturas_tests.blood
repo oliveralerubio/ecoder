@@ -1,9 +1,9 @@
-/// Capturas reales, sin ventana: `OIDO_CAPTURAS=/carpeta panel/construir test panel --tag real`.
+/// Capturas reales, sin ventana: `ECODER_CAPTURAS=/carpeta panel/construir test panel --tag real`.
 namespace panel
 
 /// Pinta hasta que las listas saben su alto y guarda el PNG.
 priv fn retratar(dir: str, nombre: str, w: f32, h: f32, mut s: Panel, tecla: Option<ui.KeyIn>) needs { ui.WindowHost } {
-    let sh = ui.Window.open(w, h, "oido", if s.oscuro { .Dark } else { .Light }, .Headless {})
+    let sh = ui.Window.open(w, h, "ecoder", if s.oscuro { .Dark } else { .Light }, .Headless {})
     defer sh.close()
     assert sh.is_open()
     letras(mut sh)
@@ -56,7 +56,7 @@ priv fn todas(dir: str, w: f32, h: f32) needs { ui.WindowHost, std.sys.Clock } {
     retratar(dir, "07-sin-resultados", w, h, mut n, .None)
     let z = Panel.nuevo(true)
     z.poner_fichas([])
-    z.error_servicio = "no encuentro el programa oido"
+    z.error_servicio = "no encuentro el programa ecoder"
     retratar(dir, "08-vacio", w, h, mut z, .None)
     let m = panel_de_ejemplo()
     m.vista = .Modelos
@@ -71,7 +71,7 @@ priv fn todas(dir: str, w: f32, h: f32) needs { ui.WindowHost, std.sys.Clock } {
 @tag("real") @timeout(ms: 120000)
 test "capturas de cada vista a los dos tamaños" {
     provide { ui.WindowHost, std.sys.Host } {
-        let .Some(dir) = std.sys.Env.var_non_empty("OIDO_CAPTURAS") else { return }
+        let .Some(dir) = std.sys.Env.var_non_empty("ECODER_CAPTURAS") else { return }
         todas(dir, 720.0, 480.0)
         todas(dir, 1280.0, 800.0)
     }

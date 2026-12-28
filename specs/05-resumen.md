@@ -2,7 +2,7 @@
 
 ## Punto de partida
 
-Sustituye a un script de Python con el mismo formato de notas. Con `copia` en `[resumen]`, `oido` deja además cada transcripción en el formato de Meetily, para lo que ya lea esas carpetas.
+Sustituye a un script de Python con el mismo formato de notas. Con `copia` en `[resumen]`, `ecoder` deja además cada transcripción en el formato de Meetily, para lo que ya lea esas carpetas.
 
 ## Qué se porta
 
@@ -14,7 +14,7 @@ Se conserva el comportamiento actual, con sus instrucciones y su esquema:
 - Al rehacer una nota, conservar las tareas marcadas o editadas.
 - No resumir grabaciones de menos de 2 minutos.
 
-Las reglas de cada trabajo (nombres, carpetas, calendarios) viven en `~/.config/oido/trabajos/`, **fuera del repo**.
+Las reglas de cada trabajo (nombres, carpetas, calendarios) viven en `~/.config/ecoder/trabajos/`, **fuera del repo**.
 
 ## Qué mejora
 

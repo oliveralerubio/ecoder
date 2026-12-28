@@ -1,5 +1,5 @@
 #!/bin/sh
-# Ejecuta `blood` con lo que `ui` necesita: panel/construir build panel.main -o oido-panel
+# Ejecuta `blood` con lo que `ui` necesita: panel/construir build panel.main -o ecoder-panel
 # Blood solo deja leer cabeceras de carpetas del sistema: aquí ve las de wgpu-native en /usr/local/include.
 prefix="${WGPU_NATIVE:-$HOME/.local/wgpu-native}"
 export BLOOD_CC="$(cd "$(dirname "$0")" && pwd)/wgpu-cc"

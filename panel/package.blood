@@ -1,4 +1,4 @@
-/// La ventana de oido. Solo lee archivos y llama a los comandos del programa `oido`.
+/// La ventana de ecoder. Solo lee archivos y llama a los comandos del programa `ecoder`.
 Package {
     name: "panel"
     entry: "panel.main"

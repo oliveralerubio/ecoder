@@ -1,19 +1,19 @@
-namespace oido
+namespace ecoder
 
 priv const AYUDA: str = """
-    oido                          empieza o termina una grabación
-    oido estado [--json]          qué está haciendo; sale con 0 si graba y con 1 si no
-    oido descartar                borra la grabación en curso
-    oido lista                    últimas reuniones y su estado
-    oido panel                    abre la ventana
-    oido importar ARCHIVO         procesa un audio externo
-    oido procesar ID [--modelo M] repite la transcripción de una reunión
-    oido resumir ID               repite solo el resumen
-    oido asignar ID PARTE TRABAJO pone el trabajo de una reunión
-    oido modelos [listar|descargar|usar|borrar] [M]
-    oido voces [listar|nombrar|unir|borrar]
-    oido diagnostico              comprueba que todo está en su sitio
-    oido escuchar                 el servicio (lo arranca systemd)
+    ecoder                          empieza o termina una grabación
+    ecoder estado [--json]          qué está haciendo; sale con 0 si graba y con 1 si no
+    ecoder descartar                borra la grabación en curso
+    ecoder lista                    últimas reuniones y su estado
+    ecoder panel                    abre la ventana
+    ecoder importar ARCHIVO         procesa un audio externo
+    ecoder procesar ID [--modelo M] repite la transcripción de una reunión
+    ecoder resumir ID               repite solo el resumen
+    ecoder asignar ID PARTE TRABAJO pone el trabajo de una reunión
+    ecoder modelos [listar|descargar|usar|borrar] [M]
+    ecoder voces [listar|nombrar|unir|borrar]
+    ecoder diagnostico              comprueba que todo está en su sitio
+    ecoder escuchar                 el servicio (lo arranca systemd)
     """
 
 priv fn decir(s: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out_or_broken_pipe("$s\n") catch { _ => false } }
@@ -70,9 +70,9 @@ priv fn correr(args: Vec<str>) -> u8 needs { std.sys.Host, grabadora.Linux } fai
             0
         }
         "lista" => { lista(r)?; 0 }
-        "panel" => pasar("oido-panel", args.slice(1, args.len()))
+        "panel" => pasar("ecoder-panel", args.slice(1, args.len()))
         "importar" | "procesar" | "resumir" | "asignar" | "modelos" | "voces" | "diagnostico" => {
-            let codigo = pasar("oido-motor", args)
+            let codigo = pasar("ecoder-motor", args)
             // Despierta la cola; sin servicio, lo hará al arrancar.
             if codigo == 0 && (orden == "importar" || orden == "procesar" || orden == "resumir") {
                 if (try grabadora.ordenar(r, "cola")).is_err() { std.sys.Stdio.eprintln("El servicio no está en marcha: se procesará cuando arranque.") }

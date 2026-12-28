@@ -30,7 +30,7 @@ priv fn pulsar(mut x: Sala, mut s: Panel, camino: [str]) {
 }
 
 priv fn pide(s: Panel, args: Vec<str>) -> bool {
-    for p in s.pedidos { if p is .Oido { args: a, .. } && a == args { return true } }
+    for p in s.pedidos { if p is .Ecoder { args: a, .. } && a == args { return true } }
     false
 }
 
@@ -49,7 +49,7 @@ test "grabar, terminar y descartar con confirmación" {
     let x = sala(mut s, 720.0, 480.0)
     pulsar(mut x, mut s, ["todo", "raiz", "cabecera", "grabar"])
     assert pide(s, [])
-    // Mientras oido responde, otro clic no lanza otra orden.
+    // Mientras ecoder responde, otro clic no lanza otra orden.
     s.pedidos = []
     pulsar(mut x, mut s, ["todo", "raiz", "cabecera", "grabar"])
     assert s.pedidos.is_empty()
@@ -164,7 +164,7 @@ test "modelos: descargar con progreso, usar y borrar" {
     assert pide(s, ["modelos", "borrar", "p"])
 }
 
-test "lo que responde oido se valida" {
+test "lo que responde ecoder se valida" {
     assert leer_estado("") is .None && leer_estado("[]") is .None && leer_estado("{\"grabando\":1}") is .None
     assert leer_modelos("{}") is .None && leer_modelos("[{\"nombre\":\"x\"}]") is .None
     assert leer_progreso("{\"hechos\":1,\"total\":4}\n{\"hechos\":2,\"total\":4}\n") == .Some((2, 4))
@@ -204,18 +204,18 @@ priv fn hasta_acabar(mut p: Procesos) -> Vec<Msg> needs { std.sys.Process, std.s
 
 test "los comandos van en segundo plano y su progreso llega entero" {
     provide { std.sys.Host } {
-        let p = Procesos { vivos: Vec.new_linear<Proceso>(), oido: "/bin/sh", yo: "/no/existe" }
+        let p = Procesos { vivos: Vec.new_linear<Proceso>(), ecoder: "/bin/sh", yo: "/no/existe" }
         defer Procesos.cerrar(move p)
         let antes = std.sys.Clock.now()
-        assert p.oido(.Descarga, ["-c", "sleep 0.3; echo '{\"hechos\":3,\"total\":9}'; echo mal >&2; exit 4"]) is .None
+        assert p.ecoder(.Descarga, ["-c", "sleep 0.3; echo '{\"hechos\":3,\"total\":9}'; echo mal >&2; exit 4"]) is .None
         assert std.sys.Clock.now() - antes < 200_000_000
         assert p.atender().is_empty() && p.hay()
         let m = hasta_acabar(mut p)
         assert m.len() == 2 && m[0] is .Progreso { hechos: 3, total: 9 }
         assert m[1] is .Hecho(r) && !r.bien && r.error == "mal\n"
-        let q = Procesos { vivos: Vec.new_linear<Proceso>(), oido: "/no/existe", yo: "" }
+        let q = Procesos { vivos: Vec.new_linear<Proceso>(), ecoder: "/no/existe", yo: "" }
         defer Procesos.cerrar(move q)
-        assert q.oido(.Estado, []) is .Some(r) && r.error.contains("no encuentro el programa")
+        assert q.ecoder(.Estado, []) is .Some(r) && r.error.contains("no encuentro el programa")
     }
 }
 

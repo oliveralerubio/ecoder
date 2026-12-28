@@ -6,13 +6,13 @@ No hay C en el repo. Lo que no existe en Blood se usa como biblioteca ya compila
 
 | Programa | Vida | Contiene |
 |---|---|---|
-| `oido` | Siempre encendido (`oido escuchar`) y comandos | Audio, detección, grabación, avisos |
-| `oido-motor` | Arranca por reunión y termina | Transcripción, voces, APIs, resumen |
-| `oido-panel` | Solo mientras la ventana está abierta | Interfaz nativa con `ui` de Blood |
+| `ecoder` | Siempre encendido (`ecoder escuchar`) y comandos | Audio, detección, grabación, avisos |
+| `ecoder-motor` | Arranca por reunión y termina | Transcripción, voces, APIs, resumen |
+| `ecoder-panel` | Solo mientras la ventana está abierta | Interfaz nativa con `ui` de Blood |
 
 Separarlos da tres cosas: el servicio no carga las bibliotecas de GPU, al terminar se libera toda la memoria y un fallo del motor o del panel no afecta a una grabación en curso.
 
-`oido` lanza el motor como proceso hijo, de uno en uno y con prioridad baja. La cola es el propio disco: toda reunión en estado `grabada` o `transcrita` está pendiente, así que sobrevive a un reinicio.
+`ecoder` lanza el motor como proceso hijo, de uno en uno y con prioridad baja. La cola es el propio disco: toda reunión en estado `grabada` o `transcrita` está pendiente, así que sobrevive a un reinicio.
 
 ## Paquetes
 
@@ -26,7 +26,7 @@ Separarlos da tres cosas: el servicio no carga las bibliotecas de GPU, al termin
 | `nube` | HTTPS, claves, APIs de voz y de texto | `nucleo` |
 | `resumen` | Clasificar, resumir y escribir en Obsidian | `nucleo` |
 | `panel` | Ventana | `nucleo`, `ui` |
-| `app` | Los programas `oido` y `oido-motor`: une lo demás | todos |
+| `app` | Los programas `ecoder` y `ecoder-motor`: une lo demás | todos |
 
 ## Dependencias
 
@@ -48,8 +48,8 @@ Separarlos da tres cosas: el servicio no carga las bibliotecas de GPU, al termin
 ## Archivos
 
 ```
-~/.config/oido/config.toml
-~/.local/share/oido/
+~/.config/ecoder/config.toml
+~/.local/share/ecoder/
   reuniones/2026-01-31_10-00-00/
     reunion.json          estado y datos
     mic.flac              tu micrófono, 16 kHz mono
@@ -59,7 +59,7 @@ Separarlos da tres cosas: el servicio no carga las bibliotecas de GPU, al termin
     resultado.json        título, nota y preguntas que enseñan el servicio y el panel
   modelos/<modelo>/<archivo>.gguf
   voces/voces.json        0600
-$XDG_RUNTIME_DIR/oido.sock  0600, una orden por línea
+$XDG_RUNTIME_DIR/ecoder.sock  0600, una orden por línea
 ```
 
 Las carpetas son 0700. Todo archivo se escribe aparte y se renombra, salvo los FLAC, que crecen mientras se graba.

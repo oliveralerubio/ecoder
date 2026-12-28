@@ -224,7 +224,7 @@ test "un voces.json dañado no se pisa" {
 
 test "voces.json solo lo lee el usuario y dos a la vez no se pisan" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let d = std.r#test.TempDir.with_prefix("oido-personas")?
+        let d = std.r#test.TempDir.with_prefix("ecoder-personas")?
         defer std.r#test.TempDir.close_quiet(move d)
         let r = nucleo.Rutas { datos: "${d.path()}/datos", config: "", ejecucion: "" }
         let quienes: Vec<u64> = [0, 1, 2, 3]

@@ -167,7 +167,7 @@ priv fn dice(palabra: str) -> str { "{\"text\":\"x\",\"words\":[{\"word\":\" $pa
 
 test "tres trozos: si falla el segundo, al repetir solo se envían los que faltan" {
     provide { std.sys.Host, std.tasks.PoolTasks, Http.Curl } {
-        let d = std.r#test.TempDir.with_prefix("oido-nube")?
+        let d = std.r#test.TempDir.with_prefix("ecoder-nube")?
         defer std.r#test.TempDir.close_quiet(move d)
         let o = oyente()?
         defer std.sys.Net.close_quiet(move o)
@@ -237,8 +237,8 @@ test "la clave sale de env o de cmd y los errores no la enseñan" {
         assert (try Acceso.abrir(p)) is .Err(.Permanente("x: la orden de la clave falló"))
         p.clave = "cmd:printf 'a\\nb'"
         assert (try Acceso.abrir(p)) is .Err(.Permanente(_))
-        p.clave = "env:OIDO_NO_EXISTE"
-        assert (try Acceso.abrir(p)) is .Err(.Permanente("x: la variable OIDO_NO_EXISTE está vacía"))
+        p.clave = "env:ECODER_NO_EXISTE"
+        assert (try Acceso.abrir(p)) is .Err(.Permanente("x: la variable ECODER_NO_EXISTE está vacía"))
         p.clave = "env:HOME"
         assert Acceso.abrir(p)?.clave.starts_with("/")
     }

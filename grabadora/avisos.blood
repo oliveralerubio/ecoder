@@ -40,7 +40,7 @@ priv struct Aviso {
 /// Los avisos se quedan esperando el botón, y el botón pulsado sale por la salida estándar.
 priv fn orden_aviso(a: Aviso) -> std.sys.Command {
     let c = std.sys.command("notify-send")
-    for x in ["-a", "oido", "-i", "audio-input-microphone", "--wait"] { std.sys.arg(mut c, x) }
+    for x in ["-a", "ecoder", "-i", "audio-input-microphone", "--wait"] { std.sys.arg(mut c, x) }
     if a.dura_ms > 0 {
         std.sys.arg(mut c, "-t")
         std.sys.arg(mut c, "${a.dura_ms}")
@@ -98,7 +98,7 @@ priv fn orden_abrir(nota: str) -> std.sys.Command {
 }
 
 test "los avisos dicen lo que pide el spec" {
-    assert orden_aviso(aviso_inicio("Google Meet")).args == ["-a", "oido", "-i", "audio-input-microphone", "--wait", "-t", "20000", "-A", "descartar=Descartar", "--", "Grabando · Google Meet"]
+    assert orden_aviso(aviso_inicio("Google Meet")).args == ["-a", "ecoder", "-i", "audio-input-microphone", "--wait", "-t", "20000", "-A", "descartar=Descartar", "--", "Grabando · Google Meet"]
     assert aviso_inicio("").titulo == "Grabando" && aviso_falla("transcribir", "falta el modelo").titulo == "No pude transcribir · falta el modelo"
     assert orden_aviso(aviso_pregunta("<b>")).args.contains("&lt;b>")
     assert orden_abrir("/a b/ñ.md").args.contains("obsidian://open?path=%2Fa%20b%2F%C3%B1.md")

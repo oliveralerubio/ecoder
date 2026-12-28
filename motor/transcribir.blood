@@ -18,7 +18,7 @@ priv fn leer_pista(r: nucleo.Rutas, id: str, pista: str) -> Vec<f32> needs { std
 priv fn instalado(c: asr.Catalogo, r: nucleo.Rutas, modelo: str) -> asr.Eleccion needs { std.sys.Host } fails { nucleo.ErrorMotor } {
     let e = c.elegir(modelo)?
     if !e.instalado(r) {
-        std.sys.Stdio.eprintln("oido: descargo ${e.ficha.titulo}")
+        std.sys.Stdio.eprintln("ecoder: descargo ${e.ficha.titulo}")
         asr.descargar(e, r, { _hecho, _total => {} })?
     }
     e

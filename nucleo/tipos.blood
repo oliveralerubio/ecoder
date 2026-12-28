@@ -102,7 +102,7 @@ pub struct Pregunta {
     pub respuestas: Vec<Respuesta>
 }
 
-/// Al pulsar `texto` se ejecuta `oido` con esos argumentos.
+/// Al pulsar `texto` se ejecuta `ecoder` con esos argumentos.
 @derive(std.Json, Eq)
 pub struct Respuesta {
     pub texto: str

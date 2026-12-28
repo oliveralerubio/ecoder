@@ -1,6 +1,6 @@
 namespace panel
 
-priv const TITULO: str = "oido"
+priv const TITULO: str = "ecoder"
 
 /// Con `buscar TEXTO` no abre nada: escribe el id de cada reunión que lo dice. El panel se llama
 /// a sí mismo así para leer cientos de transcripciones sin parar la ventana.
@@ -52,7 +52,7 @@ fn cumplir(mut d: Disco, mut s: Panel, mut p: Procesos) needs { std.sys.Fs, std.
         match x {
             .Refrescar => refrescar(mut d, mut s)
             .Abrir => abrir(d, mut s)
-            .Oido { tarea, args } => { if p.oido(tarea, args) is .Some(r) { on_directo(mut s, .Hecho(r)) } }
+            .Ecoder { tarea, args } => { if p.ecoder(tarea, args) is .Some(r) { on_directo(mut s, .Hecho(r)) } }
             .Buscar(texto) => p.buscar(texto)
             .Nota(ruta) => abrir_nota(ruta, mut s)
             .Tema => p.tema()
