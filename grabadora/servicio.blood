@@ -48,6 +48,8 @@ pub linear struct Servicio {
     priv tiene: [str; 2]
     priv reabrir_desde: [u64; 2]
     priv asegurar_en: u64 = 0
+    /// Última vez que F10 o el icono hicieron algo.
+    priv alternado: u64 = 0
     priv mirar_disco_en: u64 = 0
     priv hijos: Vec<Hijo>
     priv clientes: Vec<Cliente>
@@ -322,7 +324,15 @@ priv fn Servicio.guardar_audio(mut s: Servicio, t: u64, k: u64) needs { std.sys.
     if n == 0 { return }
     if k < s.pistas.len_linear() {
         let a = s.pistas[k].alineacion.llegan(t - s.inicio, n)
-        if hay_sonido(s.pulso.pcm[k], k) { s.maquina.se_oye(t) }
+        if hay_sonido(s.pulso.pcm[k], k) {
+            let acciones = s.maquina.se_oye(t)
+            if !acciones.is_empty() {
+                // Empieza otra reunión: estas pistas ya no son las de este bloque.
+                s.hacer(t, acciones)
+                s.pulso.pcm[k].clear()
+                return
+            }
+        }
         let r = try {
             s.pistas[k].escritor.silencio(a.silencio)?
             s.pistas[k].escritor.escribir(s.pulso.pcm[k].view_range(a.descartar * 2, n * 2))?
@@ -681,7 +691,11 @@ priv fn Servicio.habla_cliente(mut s: Servicio, fd: u64) needs { std.sys.Host, L
 priv fn Servicio.obedecer(mut s: Servicio, orden: str) -> str needs { std.sys.Host, Linux } {
     let t = ahora_ms()
     match orden {
-        "alternar" => s.hacer(t, s.maquina.ordenar(t, .Alternar))
+        // Una doble pulsación no puede cortar ni borrar lo que acaba de empezar.
+        "alternar" => if t >= s.alternado + 1_000 {
+            s.alternado = t
+            s.hacer(t, s.maquina.ordenar(t, .Alternar))
+        }
         "grabar" => s.hacer(t, s.maquina.ordenar(t, .Grabar))
         "descartar" => s.hacer(t, s.maquina.ordenar(t, .Descartar))
         "cola" => {

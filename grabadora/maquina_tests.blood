@@ -47,14 +47,14 @@ test "los 12 segundos tienen que ser seguidos" {
     assert m.revisar(20_999).is_empty() && !m.revisar(21_000).is_empty()
 }
 
-test "la llamada termina a los 45 segundos sin micrófono y reabrirlo la continúa" {
+test "la llamada termina a los 10 segundos sin micrófono y reabrirlo la continúa" {
     let m = en_llamada()
     assert m.sonido_cambio(100_000, app("", "s")).is_empty()
-    assert m.revisar(144_999).is_empty()
-    assert m.sonido_cambio(144_999, app("m", "s")).is_empty()
+    assert m.revisar(109_999).is_empty()
+    assert m.sonido_cambio(109_999, app("m", "s")).is_empty()
     let _ = m.sonido_cambio(200_000, app("", ""))
-    assert m.plazo() == .Some(245_000)
-    assert m.revisar(245_000) == [.Terminar { hasta_ms: 245_000 }]
+    assert m.plazo() == .Some(210_000)
+    assert m.revisar(210_000) == [.Terminar { hasta_ms: 210_000 }]
     assert m.plazo() is .None
 }
 
@@ -93,17 +93,26 @@ test "F10 sin llamada graba los dispositivos predeterminados y termina con 5 min
     let m = nueva()
     let _ = m.sonido_cambio(0, app("", ""))
     assert m.ordenar(1_000, .Alternar) == [.Empezar { tipo: .Manual, clave: "", nombre: "" }, .Usar { mic: "mic0", salida: "sal0" }]
-    m.se_oye(100_000)
+    assert m.se_oye(100_000).is_empty()
     assert m.revisar(399_999).is_empty()
     assert m.revisar(400_000) == [.Terminar { hasta_ms: 102_000 }]
 }
 
-test "una llamada aguanta 15 minutos de silencio y luego no se vuelve a grabar" {
+test "si en una llamada abierta vuelve a oírse a alguien tras 15 minutos, es otra reunión" {
     let m = en_llamada()
-    m.se_oye(100_000)
-    assert m.revisar(999_999).is_empty()
-    assert m.revisar(1_000_000) == [.Terminar { hasta_ms: 102_000 }]
-    assert m.revisar(1_100_000).is_empty()
+    assert m.se_oye(100_000).is_empty() && m.se_oye(999_999).is_empty()
+    assert m.revisar(3_000_000).is_empty() && m.grabando()
+    assert m.se_oye(3_000_000) == [
+        .Terminar { hasta_ms: 1_001_999 }, .Empezar { tipo: .Llamada, clave: "chrom", nombre: "Chromium" }, .Usar { mic: "m", salida: "s" }
+    ]
+    assert m.se_oye(3_000_100).is_empty()
+}
+
+test "colgar tras un silencio largo no guarda ese silencio" {
+    let m = en_llamada()
+    let _ = m.se_oye(100_000)
+    let _ = m.sonido_cambio(2_000_000, app("", ""))
+    assert m.revisar(2_010_000) == [.Terminar { hasta_ms: 102_000 }]
 }
 
 test "F10 durante una llamada que aún no se graba sola la graba como llamada" {
@@ -206,10 +215,7 @@ impl verify.Model<Mundo, Paso> for Modelo {
                 if n.sin_mic >= T.sin_mic_ms { n.cerrada = false }
                 n.m.revisar(HORA)
             }
-            .Ruido => {
-                n.m.se_oye(HORA)
-                []
-            }
+            .Ruido => n.m.se_oye(HORA)
             .F10 => n.m.ordenar(HORA, .Alternar)
             .Descartar => n.m.ordenar(HORA, .Descartar)
             _ => {

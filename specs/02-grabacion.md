@@ -7,7 +7,8 @@ Se escuchan los eventos del servidor de sonido (`subscribe`); no se consulta cad
 Hay llamada cuando una app de la lista tiene **a la vez** el micrófono abierto y audio saliendo, los dos activos, durante 12 segundos. Exigir ambos evita grabar un dictado o una nota de voz.
 
 - Se identifica la app por `application.process.binary` y `application.name`. Vienen en las propiedades de cada flujo.
-- La llamada sigue mientras quede el micrófono **o** la salida. Termina a los 45 segundos sin micrófono. Reabrirlo antes la continúa.
+- La llamada sigue mientras quede el micrófono **o** la salida. Termina a los 10 segundos sin micrófono; reabrirlo antes la continúa. El plazo es corto para no juntar dos llamadas seguidas, que pueden ser de trabajos distintos.
+- Si en una llamada abierta vuelve a oírse algo tras 15 minutos de silencio, empieza otra reunión.
 - El nombre («Google Meet», «Zoom»…) sale de los títulos de ventana de Hyprland. Si falla, se usa el de la app.
 - Falso positivo conocido: dictar en el navegador mientras suena un video. Se resuelve con **Descartar**.
 
@@ -24,9 +25,10 @@ Hay llamada cuando una app de la lista tiene **a la vez** el micrófono abierto 
 | Causa | Resultado |
 |---|---|
 | Termina la llamada | Se procesa |
-| F10 | Se procesa, y no vuelve a grabar esa misma llamada |
+| F10 | Se procesa, y no vuelve a grabar esa misma llamada. Otra pulsación en el mismo segundo no cuenta |
 | Descartar | Se borra, y no vuelve a grabar esa misma llamada |
-| 5 min de silencio en grabación manual, 15 en llamada | Se procesa sin el silencio final |
+| 5 min de silencio en grabación manual | Se procesa sin el silencio final |
+| 15 min de silencio en llamada | Sigue atento. Al colgar o al volver a oírse algo, se procesa sin ese silencio |
 | Menos de 10 s | Se borra sin avisar |
 | Quedan menos de 2 GB de disco | Se cierra, se procesa y avisa |
 | Se suspende el equipo | Se cierra y se procesa al volver |

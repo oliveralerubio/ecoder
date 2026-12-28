@@ -88,5 +88,17 @@ es "dos importadas a la vez se procesan y se avisa de las dos" 'hasta 60 "[ \$(g
 V=$(jq -r '.voces[]|select(.nombre=="").id' "$W/datos/voces/voces.json" | head -1); "$D/oido" voces nombrar "$V" "Eva Mar"
 es "poner nombre corrige las transcripciones ya hechas" '[ $(grep -l "Eva Mar" "$W"/datos/reuniones/*/transcripcion.json | wc -l) -ge 2 ]'
 kill -TERM $O; es "se apaga limpio" 'wait $O'
+
+# Una llamada que se queda abierta en silencio y en la que después empieza otra reunión.
+antes=$(ls "$W/datos/reuniones" | wc -l)
+OIDO_PRUEBA_TIEMPOS=2000,4000,60000,8000,1000 escuchar
+abre_mic; suena; hasta 8 graba; uno=$("$D/oido" estado --json | jq -r .id); sleep 38
+es "en silencio la llamada sigue atendida" '[ "$("$D/oido" estado --json | jq -r .id)" = "$uno" ]'
+habla; es "al volver a oírse a alguien empieza otra reunión" 'hasta 4 "[ \"\$(\"$D/oido\" estado --json | jq -r .id)\" != \"$uno\" ]" && graba'
+sleep 6; cuelga; hasta 8 '! graba'
+es "quedan dos reuniones, la primera sin el silencio" '[ $(ls "$W/datos/reuniones" | wc -l) = $((antes + 2)) ] && [ "$(jq .duracion_ms "$W/datos/reuniones/$uno/reunion.json")" -lt 32000 ]'
+"$D/oido"; "$D/oido"; es "pulsar F10 dos veces seguidas no borra lo que empieza" 'sleep 1; graba'
+"$D/oido"; hasta 60 '[ "$(estados | wc -w)" = "$(estados | grep -o resumida | wc -l)" ]'
+kill -TERM $O; wait $O
 es "no queda ningún motor" '! pgrep -f "$D/oido-motor" >/dev/null'
 echo "$bien bien, $mal mal"; [ $mal -eq 0 ]

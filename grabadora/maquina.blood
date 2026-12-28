@@ -6,7 +6,8 @@ namespace grabadora
 @derive(Copy, Eq, Hash)
 pub struct Tiempos {
     pub deteccion_ms: u64 = 12_000
-    pub sin_mic_ms: u64 = 45_000
+    /// Corto: entre dos llamadas seguidas en el mismo navegador apenas pasa tiempo, y juntarlas mezclaría dos trabajos.
+    pub sin_mic_ms: u64 = 10_000
     pub silencio_manual_ms: u64 = 300_000
     pub silencio_llamada_ms: u64 = 900_000
     pub minimo_ms: u64 = 10_000
@@ -140,8 +141,8 @@ pub fn Maquina.revisar(mut m: Maquina, ahora: u64) -> Vec<Accion> {
         }
     }
     if m.grabacion is .Some(g) {
-        let limite = if g.tipo == .Llamada { m.tiempos.silencio_llamada_ms } else { m.tiempos.silencio_manual_ms }
-        if ahora >= g.ultimo_sonido + limite {
+        // Una llamada callada no se cierra: puede ser la sala de espera de la siguiente. Ver `se_oye`.
+        if g.tipo == .Manual && ahora >= g.ultimo_sonido + m.tiempos.silencio_manual_ms {
             let hasta = g.ultimo_sonido + m.tiempos.cola_ms
             m.vetar()
             salida.push(m.terminar(hasta))
@@ -199,13 +200,25 @@ pub fn Maquina.cortar(mut m: Maquina, ahora: u64, c: Corte) -> Vec<Accion> {
     [m.terminar(ahora)]
 }
 
-/// Se oyó algo en alguna pista.
-pub fn Maquina.se_oye(mut m: Maquina, ahora: u64) {
-    if m.grabacion is .Some(g) {
-        let n = g.clone()
-        n.ultimo_sonido = ahora
-        m.grabacion = .Some(n)
+/// Se oyó algo en alguna pista. Tras un silencio largo en una llamada, es otra reunión.
+pub fn Maquina.se_oye(mut m: Maquina, ahora: u64) -> Vec<Accion> {
+    let salida: Vec<Accion> = []
+    let .Some(actual) = m.grabacion else { return salida }
+    let g = actual.clone()
+    if m.callada(g, ahora) && busca(m, g.clave) is .Some(k) {
+        let nombre = m.llamadas[k].nombre.clone()
+        salida.push(m.terminar(ahora))
+        salida.push(m.empezar(ahora, .Llamada, g.clave, nombre))
+        m.elegir(mut salida)
+        return salida
     }
+    g.ultimo_sonido = ahora
+    m.grabacion = .Some(g)
+    salida
+}
+
+priv fn Maquina.callada(m: Maquina, g: Grabacion, ahora: u64) -> bool {
+    g.tipo == .Llamada && ahora >= g.ultimo_sonido + m.tiempos.silencio_llamada_ms
 }
 
 /// Cuándo puede pasar algo sin que llegue ningún suceso.
@@ -220,7 +233,7 @@ pub fn Maquina.plazo(m: Maquina) -> Option<u64> {
         if espera { if l.ambos_desde is .Some(d) { p = std.num.min<u64>(p, d + m.tiempos.deteccion_ms) } }
     }
     if m.grabacion is .Some(g) {
-        p = std.num.min<u64>(p, g.ultimo_sonido + (if g.tipo == .Llamada { m.tiempos.silencio_llamada_ms } else { m.tiempos.silencio_manual_ms }))
+        if g.tipo == .Manual { p = std.num.min<u64>(p, g.ultimo_sonido + m.tiempos.silencio_manual_ms) }
     }
     if p == std.u64.MAX { .None } else { .Some(p) }
 }
@@ -240,8 +253,14 @@ priv fn Maquina.empezar(mut m: Maquina, ahora: u64, tipo: Tipo, clave: str, nomb
     .Empezar { tipo, clave: clave.clone(), nombre: nombre.clone() }
 }
 
-priv fn Maquina.terminar(mut m: Maquina, hasta: u64) -> Accion {
-    let inicio = if m.grabacion is .Some(g) { g.inicio } else { hasta }
+/// Sin el silencio largo del final, si lo hay.
+priv fn Maquina.terminar(mut m: Maquina, ahora: u64) -> Accion {
+    let inicio = ahora
+    let hasta = ahora
+    if m.grabacion is .Some(g) {
+        inicio = g.inicio
+        if m.callada(g, ahora) { hasta = g.ultimo_sonido + m.tiempos.cola_ms }
+    }
     m.grabacion = .None
     if hasta < inicio + m.tiempos.minimo_ms { .Borrar } else { .Terminar { hasta_ms: hasta } }
 }
