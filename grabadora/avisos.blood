@@ -7,7 +7,8 @@ priv enum Asunto {
     /// «Grabando · …» de una reunión.
     Inicio { id: str }
     Pregunta { clave: str }
-    Lista { nota: str }
+    /// Su nota se busca al pulsar: puede haberse movido.
+    Lista { id: str }
     Falla { id: str }
     /// Cada botón es el número de su respuesta.
     Elegir { pregunta: nucleo.Pregunta }
@@ -87,13 +88,12 @@ priv fn aviso_texto(titulo: str, cuerpo: str) -> Aviso {
     Aviso { titulo: titulo.clone(), cuerpo: cuerpo.clone(), botones: [], dura_ms: 20 * SEGUNDO, vida_ms: 25 * SEGUNDO }
 }
 
-/// Abre una nota en Obsidian, fuera del servicio: reiniciarlo no debe cerrar Obsidian.
-priv fn orden_abrir(nota: str) -> std.sys.Command {
-    let url = "obsidian://open?path="
-    std.enc.push_percent(mut url, nota, .Component)
+/// Abre la dirección de una nota, fuera del servicio: reiniciarlo no debe cerrar Obsidian ni el editor.
+/// `gio` y no `xdg-open`, que lanza Neovim, el editor de Omarchy, sin terminal donde verse.
+priv fn orden_abrir(direccion: str) -> std.sys.Command {
     let c = std.sys.command("setsid")
-    for x in ["-f", "systemd-run", "--user", "--scope", "--quiet", "xdg-open"] { std.sys.arg(mut c, x) }
-    std.sys.arg(mut c, url)
+    for x in ["-f", "systemd-run", "--user", "--scope", "--quiet", "gio", "open"] { std.sys.arg(mut c, x) }
+    std.sys.arg(mut c, direccion)
     c
 }
 
@@ -101,5 +101,5 @@ test "los avisos dicen lo que pide el spec" {
     assert orden_aviso(aviso_inicio("Google Meet")).args == ["-a", "ecoder", "-i", "audio-input-microphone", "--wait", "-t", "20000", "-A", "descartar=Descartar", "--", "Grabando · Google Meet"]
     assert aviso_inicio("").titulo == "Grabando" && aviso_falla("transcribir", "falta el modelo").titulo == "No pude transcribir · falta el modelo"
     assert orden_aviso(aviso_pregunta("<b>")).args.contains("&lt;b>")
-    assert orden_abrir("/a b/ñ.md").args.contains("obsidian://open?path=%2Fa%20b%2F%C3%B1.md")
+    assert orden_abrir("/a b/ñ.md").args.contains("/a b/ñ.md")
 }

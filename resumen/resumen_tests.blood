@@ -95,8 +95,8 @@ test "una reunión clara deja su nota, su subproyecto, su contexto y sus órdene
 test "sin proyectos la nota va a la bóveda abierta, con sus tareas y sin preguntar" {
     provide { Prueba } {
         guardar("$DATOS/reunion.json", "{}")?
+        for d in ["/vieja", "/otra", "/b"] { guardar("$d/x.md", "")? }
         contesta(0, [recap("otra", 0.2, "Plan", [tarea("Pintar", [])], [])])?
-        assert (try resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())) is .Err(.Permanente { .. })
         guardar("/obsidian/obsidian.json", "{\"vaults\":{\"a\":{\"path\":\"/vieja\"},\"c\":{\"path\":\"/otra\"}}}")?
         assert (try Proyectos.cargar(rutas())) is .Err(.Permanente { .. })
         guardar("/obsidian/obsidian.json", "{\"vaults\":{\"a\":{\"path\":\"/vieja\",\"ts\":1},\"b\":{\"path\":\"/b\",\"ts\":2,\"open\":true},\"c\":{\"path\":\"/otra\"}}}")?
@@ -111,6 +111,29 @@ test "sin proyectos la nota va a la bóveda abierta, con sus tareas y sin pregun
         contesta(0, [recap("acme", 0.9, "Plan", [tarea("Pintar", [])], [])])?
         let luego = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].clone()
         assert luego.ruta == "/b/Acme/Reuniones/2026-12-21 1000 Plan.md" && !existe(n.ruta) && leer(luego.ruta)?.contains("\nproyecto: \"Acme\"\n") && leer(luego.ruta)?.contains("- [ ] Pintar #acme ➕")
+    }
+}
+
+test "sin Obsidian las notas van a Documentos, y si aparece una bóveda se pueden pasar" {
+    provide { Prueba } {
+        guardar("$DATOS/reunion.json", std.json.encode(reunion()))?
+        contesta(0, [recap("otra", 0.9, "Plan", [], [])])?
+        let n = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].ruta.clone()
+        assert n == "/Documents/Ecoder/Reuniones/2026-12-21 1000 Plan.md" && boveda_nueva(rutas()).is_none()
+        nucleo.Terminada { nota: n, preguntas: [] }.guardar(rutas(), "r1")?
+        guardar("/b/x.md", "")?
+        // La carpeta de documentos abierta como bóveda: ya están dentro.
+        guardar("/obsidian/obsidian.json", "{\"vaults\":{\"a\":{\"path\":\"/Documents\"}}}")?
+        assert boveda_nueva(rutas()).is_none()
+        guardar("/obsidian/obsidian.json", "{\"vaults\":{\"a\":{\"path\":\"/b\"}}}")?
+        assert boveda_nueva(rutas()) == .Some("/b") && Proyectos.cargar(rutas())?.carpeta == "/Documents/Ecoder"
+        assert (try elegir_carpeta(true, "/otra", rutas())).is_err() && !existe("/ordenes")
+        assert elegir_carpeta(true, "/b", rutas())? == "/b/Ecoder" && leer("/ordenes")? == "mv -- /Documents/Ecoder /b/Ecoder\n"
+        assert Proyectos.cargar(rutas())?.carpeta == "/b/Ecoder" && boveda_nueva(rutas()).is_none()
+        assert nucleo.Terminada.leer(rutas(), "r1").nota == "/b/Ecoder/Reuniones/2026-12-21 1000 Plan.md" && leer_guardado(rutas(), "r1")?.partes[0].nota.starts_with("/b/Ecoder/")
+        // Quien dice que no se queda donde estaba.
+        borrar("/c/proyectos/general.toml")?
+        assert elegir_carpeta(false, "", rutas())? == "/Documents/Ecoder" && boveda_nueva(rutas()).is_none()
     }
 }
 

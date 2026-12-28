@@ -100,6 +100,7 @@ priv fn resumir(m: nucleo.Reunion, r: nucleo.Rutas, c: nucleo.Config) needs { st
             fin.nota = res.notas[0].ruta.clone()
         }
         for n in res.notas { if n.proyecto.is_empty() { fin.preguntas.push(pregunta_proyecto(m, n, r)) } }
+        if resumen.boveda_nueva(r) is .Some(b) { fin.preguntas.push(pregunta_obsidian(b)) }
     }
     let invitados = resumen.invitados(m, r)
     let voces = personas.cargar(r) catch { personas.ErrorVoces { causa } => fail mal(causa) }
@@ -118,6 +119,16 @@ priv fn pregunta_proyecto(m: nucleo.Reunion, n: resumen.Nota, r: nucleo.Rutas) -
     }
     p.respuestas.push(nucleo.Respuesta { texto: "Otro", orden: ["asignar", m.id.clone(), "${n.parte}", "otra"] })
     p
+}
+
+priv fn pregunta_obsidian(boveda: str) -> nucleo.Pregunta {
+    nucleo.Pregunta {
+        titulo: "¿Paso tus notas a Obsidian?", cuerpo: "He visto tu bóveda $boveda. Ahora están en Documentos."
+        respuestas: [
+            nucleo.Respuesta { texto: "Sí, pasarlas", orden: ["notas", "obsidian", boveda.clone()] }
+            nucleo.Respuesta { texto: "No, dejarlas", orden: ["notas", "documentos"] }
+        ]
+    }
 }
 
 priv fn pregunta_voz(q: personas.Pregunta, t: nucleo.Transcripcion, invitados: Vec<str>) -> nucleo.Pregunta {

@@ -10,6 +10,7 @@ pub struct Rutas {
     pub datos: str
     pub config: str
     pub ejecucion: str
+    pub casa: str = ""
 }
 
 pub fn Rutas.del_entorno() -> Rutas needs { std.sys.Env } {
@@ -21,6 +22,7 @@ pub fn Rutas.del_entorno() -> Rutas needs { std.sys.Env } {
         datos: std.sys.Env.var("ECODER_DATOS") ?? "$datos/ecoder"
         config: std.sys.Env.var("ECODER_CONFIG") ?? "$conf/ecoder"
         ejecucion: std.sys.Env.var("ECODER_EJECUCION") ?? ejec
+        casa: casa.clone()
     }
 }
 

@@ -189,7 +189,6 @@ test "el disco: orden, nota y huella" {
         nucleo.guardar("${r.reunion("r8")}/resultado.json", "{\"nota\":\"/a b.md\",\"preguntas\":[]}")?
         assert leer_nota(r, "r8") == "/a b.md"
     }
-    assert enlace_obsidian("/a ñ&.md") == "obsidian://open?path=%2Fa%20%C3%B1%26.md"
 }
 
 priv fn hasta_acabar(mut p: Procesos) -> Vec<Msg> needs { std.sys.Process, std.sys.Clock } {

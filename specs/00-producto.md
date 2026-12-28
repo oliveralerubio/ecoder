@@ -8,7 +8,7 @@ Las apps de reuniones giran alrededor de una ventana. `ecoder` es un servicio: n
 
 1. Empieza una llamada. A los 12 segundos `ecoder` ya está grabando y avisa: «Grabando · Google Meet», con el botón **Descartar**.
 2. La llamada termina. `ecoder` deja de grabar y procesa el audio en la GPU.
-3. Avisa: «Reunión lista», con un botón que abre la nota de Obsidian.
+3. Avisa: «Reunión lista», con un botón que abre la nota.
 4. Si oyó a alguien que no conoce, lo pregunta una vez. Desde entonces lo reconoce.
 
 ## Qué hace
@@ -24,7 +24,7 @@ Las apps de reuniones giran alrededor de una ventana. `ecoder` es un servicio: n
 | Transcribir con APIs de pago | 03 |
 | Importar un audio o volver a transcribir una reunión | 03 |
 | Reconocer a cada persona por su voz, entre reuniones | 04 |
-| Resumen, decisiones y tareas en Obsidian | 05 |
+| Resumen, decisiones y tareas en Obsidian o en Documentos | 05 |
 
 ## Qué no hace
 
@@ -43,6 +43,7 @@ ecoder resumir ID               repite solo el resumen
 ecoder asignar ID PARTE PROYECTO pone el proyecto de una reunión
 ecoder modelos [listar|descargar|usar|borrar] [M]
 ecoder voces [listar|nombrar|unir|borrar]
+ecoder notas obsidian|documentos  pasa las notas a tu bóveda o las deja en Documentos
 ecoder panel                    abre la ventana
 ecoder diagnostico              comprueba audio, GPU, modelos, claves y versiones
 ecoder escuchar                 el servicio (lo arranca systemd)

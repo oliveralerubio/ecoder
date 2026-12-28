@@ -21,10 +21,23 @@ Un proyecto es lo que separa unas reuniones de otras: un trabajo, un cliente, un
 - **Sin proyectos:** las notas van a `<carpeta>/Reuniones`, con sus tareas, y no se pregunta nada.
 - **Con proyectos:** cada nota va a `<carpeta>/<nombre>/Reuniones`; lo que no es de ninguno, a `Otras reuniones`, sin seguimiento de tareas.
 
+### Dónde van las notas
+
+| Situación | Carpeta |
+|---|---|
+| `carpeta` puesta en `general.toml` | Esa |
+| Obsidian con una bóveda abierta, o con una sola | La bóveda |
+| Varias bóvedas y ninguna abierta | No se adivina: `diagnostico` y el resumen lo dicen |
+| Sin Obsidian, o sin bóvedas | `Ecoder`, en la carpeta de documentos del usuario |
+
+Si hay notas en Documentos y aparece una bóveda, la siguiente reunión pregunta si se pasan. Mientras no se conteste, siguen en Documentos. «Sí» mueve la carpeta entera a `Ecoder`, dentro de la bóveda; «No» la deja. Si al contestar está abierta otra bóveda que la de la pregunta, no se mueve nada y se vuelve a preguntar. Las dos respuestas escriben `carpeta` y no se vuelve a preguntar. Si Documentos ya está dentro de la bóveda, no hay nada que preguntar.
+
+Una nota se abre en Obsidian solo si está en una bóveda; si no, con el editor del sistema.
+
 | `general.toml` | Por defecto |
 |---|---|
 | `nombre` | `yo` de `config.toml` |
-| `carpeta` | La bóveda abierta en Obsidian, o la única que haya. Si no está claro cuál, `diagnostico` y el resumen lo dicen |
+| `carpeta` | Ver «Dónde van las notas» |
 | `sin_clasificar`, `otras` | `Reuniones sin clasificar`, `Otras reuniones` |
 | `confianza_minima` | 0.75 |
 | `reglas` | Instrucciones para todas las reuniones |

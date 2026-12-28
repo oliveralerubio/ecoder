@@ -4,7 +4,7 @@
 
 The echo of your meetings: records, transcribes and summarizes them in the background. No window, Linux only, written in [Blood](https://github.com/anomalyco/blood).
 
-It detects the call and records on its own. When the call ends, it leaves the transcript, with each person's name, and the summary in Obsidian. Inspired by [Meetily](https://github.com/Zackriya-Solutions/meetily), with no code copied from it.
+It detects the call and records on its own. When the call ends, it leaves the transcript, with each person's name, and the summary in Obsidian, or in a plain folder if you do not use it. Inspired by [Meetily](https://github.com/Zackriya-Solutions/meetily), with no code copied from it.
 
 The commands, notifications, notes and specs are in Spanish. The default model transcribes 14 languages, English and Spanish included.
 
@@ -25,7 +25,7 @@ A GPU with Vulkan is faster, but the CPU is enough. The first meeting downloads 
 
 ## Summaries and projects
 
-To get summaries, just choose an AI in `~/.config/ecoder/config.toml` ([every key](specs/01-arquitectura.md)). Notes go to `Reuniones`, in the vault you have open in Obsidian:
+To get summaries, just choose an AI in `~/.config/ecoder/config.toml` ([every key](specs/01-arquitectura.md)). Notes go to the vault you have open in Obsidian. Without Obsidian they go to `Documents/Ecoder` as plain text files; if you install it later, Ecoder asks whether to move them:
 
 ```toml
 [resumen]

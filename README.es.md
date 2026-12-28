@@ -4,7 +4,7 @@
 
 El eco de tus reuniones: las graba, transcribe y resume en segundo plano. Sin ventana, solo Linux, escrito en [Blood](https://github.com/anomalyco/blood).
 
-Detecta la llamada, graba solo, y al terminar deja en Obsidian la transcripción con el nombre de cada persona y el resumen. Se inspira en [Meetily](https://github.com/Zackriya-Solutions/meetily), pero no copia su código.
+Detecta la llamada, graba solo, y al terminar deja en Obsidian, o en una carpeta si no lo usas, la transcripción con el nombre de cada persona y el resumen. Se inspira en [Meetily](https://github.com/Zackriya-Solutions/meetily), pero no copia su código.
 
 Por defecto el audio y las voces no salen de tu equipo. El resumen está apagado hasta que eliges un proveedor de IA, que puede ser local. Antes de grabar a otras personas, avísales: en muchos sitios la ley exige su permiso.
 
@@ -23,7 +23,7 @@ Con una GPU con Vulkan va más rápido, pero la CPU basta. La primera reunión d
 
 ## Resumen y proyectos
 
-Para tener resúmenes basta elegir una IA en `~/.config/ecoder/config.toml`. Las notas van a `Reuniones`, en la bóveda que tengas abierta en Obsidian:
+Para tener resúmenes basta elegir una IA en `~/.config/ecoder/config.toml`. Las notas van a la bóveda que tengas abierta en Obsidian. Si no usas Obsidian, van a `Documentos/Ecoder` como archivos de texto; si lo instalas después, Ecoder te pregunta si las pasa:
 
 ```toml
 [resumen]

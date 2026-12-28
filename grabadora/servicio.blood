@@ -559,7 +559,7 @@ priv fn Servicio.termina_hijo(mut s: Servicio, fd: u64) needs { std.sys.Host, Li
         .Inicio { id } => if boton == "descartar" && s.reunion is .Some(m) && m.id == id { s.hacer(t, s.maquina.ordenar(t, .Descartar)) }
         // Contestar cuando esa llamada ya terminó no debe empezar otra grabación.
         .Pregunta { clave } => if boton == "grabar" && s.maquina.sigue(clave) { s.hacer(t, s.maquina.ordenar(t, .Grabar)) }
-        .Lista { nota } => if boton == "abrir" { s.lanzar(orden_abrir(nota), .Suelto, 10 * SEGUNDO) }
+        .Lista { id } => if boton == "abrir" { s.lanzar(orden_abrir(nucleo.direccion_nota(s.rutas, nucleo.Terminada.leer(s.rutas, id).nota)), .Suelto, 10 * SEGUNDO) }
         .Falla { id } => if boton == "reintentar" { s.reintentar(id, t) }
         .Elegir { pregunta } => {
             let n = std.num.parse_u64(boton) catch { _ => return }
@@ -626,7 +626,7 @@ priv fn Servicio.contar_resultados(mut s: Servicio) needs { std.sys.Host, Linux 
         match m.estado {
             "resumida" => {
                 let f = nucleo.Terminada.leer(s.rutas, id)
-                s.avisar(aviso_lista(if f.titulo.is_empty() { m.nombre } else { f.titulo }, f.nota), .Lista { nota: f.nota.clone() })
+                s.avisar(aviso_lista(if f.titulo.is_empty() { m.nombre } else { f.titulo }, f.nota), .Lista { id: id.clone() })
                 for p in f.preguntas { s.avisar(aviso_elegir(p), .Elegir { pregunta: p.clone() }) }
             }
             "fallida" => s.avisar(aviso_falla(m.paso, m.error), .Falla { id: id.clone() })

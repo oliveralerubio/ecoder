@@ -1,0 +1,70 @@
+namespace nucleo
+
+@derive(std.Json)
+priv struct Boveda { path: str, open: bool = false }
+
+@derive(std.Json)
+priv struct Bovedas { vaults: Map<str, Boveda> }
+
+/// Las bóvedas que Obsidian conoce y siguen en disco. Sin Obsidian, ninguna.
+priv fn bovedas(r: Rutas) -> Vec<Boveda> needs { std.sys.Fs } {
+    let salida: Vec<Boveda> = []
+    // La instalación normal y la de Flatpak.
+    for dir in [std.path.parent(r.config) ?? "/", "${r.casa}/.var/app/md.obsidian/config"] {
+        let texto = leer("$dir/obsidian/obsidian.json") catch { _ => continue }
+        let b: Bovedas = std.json.decode<Bovedas>(texto) catch { std.json.Bad { .. } => continue }
+        for (_, v) in b.vaults.entries() { if std.sys.Fs.exists(v.path) ?? false { salida.push(v.clone()) } }
+    }
+    salida
+}
+
+pub enum Obsidian {
+    /// La bóveda abierta, o la única que hay.
+    Boveda { ruta: str }
+    /// Varias cerradas: no se adivina, alguna puede ser compartida.
+    Varias
+    Ninguna
+}
+
+pub fn obsidian(r: Rutas) -> Obsidian needs { std.sys.Fs } {
+    let v = bovedas(r)
+    for b in v { if b.open || v.len() == 1 { return .Boveda { ruta: b.path.clone() } } }
+    if v.is_empty() { .Ninguna } else { .Varias }
+}
+
+pub fn dentro(ruta: str, carpeta: str) -> bool { ruta == carpeta || ruta.starts_with("$carpeta/") }
+
+/// Lo que hay que abrir para ver una nota: Obsidian si está en una bóveda y, si no, el archivo con su editor.
+pub fn direccion_nota(r: Rutas, nota: str) -> str needs { std.sys.Fs } {
+    if !bovedas(r).any({ b => dentro(nota, b.path) }) { return nota.clone() }
+    let url = "obsidian://open?path="
+    std.enc.push_percent(mut url, nota, .Component)
+    url
+}
+
+/// La carpeta de documentos del usuario.
+pub fn documentos(r: Rutas) -> str needs { std.sys.Fs } {
+    for l in (leer("${std.path.parent(r.config) ?? "/"}/user-dirs.dirs") ?? "").lines() {
+        if !l.starts_with("XDG_DOCUMENTS_DIR=") { continue }
+        let v = std.path.normalize(l["XDG_DOCUMENTS_DIR=".len()..l.len()].clone().replace("\"", "").replace("$$HOME", r.casa))
+        if v.starts_with("/") { return v }
+    }
+    "${r.casa}/Documents"
+}
+
+test "una nota se abre en Obsidian solo si está en una bóveda" {
+    provide { std.sys.MemFs } {
+        let r = Rutas { datos: "/d", config: "/c/ecoder", ejecucion: "/x", casa: "/casa" }
+        assert direccion_nota(r, "/v/a.md") == "/v/a.md" && documentos(r) == "/casa/Documents"
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.Fs.make_dir_all("/c/obsidian")?
+        guardar("/c/obsidian/obsidian.json", "{\"vaults\":{\"a\":{\"path\":\"/v\",\"ts\":1},\"b\":{\"path\":\"/borrada\"}}}")?
+        guardar("/c/user-dirs.dirs", "# x\nXDG_DOCUMENTS_DIR=\"$$HOME/Documentos\"\n")?
+        assert direccion_nota(r, "/v/a ñ&.md") == "obsidian://open?path=%2Fv%2Fa%20%C3%B1%26.md" && direccion_nota(r, "/vv/a.md") == "/vv/a.md"
+        assert documentos(r) == "/casa/Documentos" && obsidian(r) is .Boveda { .. }
+        std.sys.Fs.remove("/c/obsidian/obsidian.json")?
+        std.sys.Fs.make_dir_all("/casa/.var/app/md.obsidian/config/obsidian")?
+        guardar("/casa/.var/app/md.obsidian/config/obsidian/obsidian.json", "{\"vaults\":{\"a\":{\"path\":\"/v\"}}}")?
+        assert obsidian(r) is .Boveda { .. }
+    }
+}

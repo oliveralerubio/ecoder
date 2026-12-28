@@ -237,6 +237,7 @@ priv fn correr(args: Vec<str>) -> u8 needs { std.sys.Host, asr.Nativo, nube.Http
         }
         "resumir" if resto.len() == 1 => repetir(resto[0], .Transcrita, "", r)?
         "asignar" => asignar(resto, r)?
+        "notas" if resto == ["documentos"] || (!resto.is_empty() && resto[0] == "obsidian" && resto.len() <= 2) => decir("Tus notas están en ${resumen.elegir_carpeta(resto[0] == "obsidian", resto.get_cloned(1) ?? "", r)?}")
         "diagnostico" => return diagnostico(r)
         _ => fail no("Orden incompleta. Mira ecoder ayuda.")
     }

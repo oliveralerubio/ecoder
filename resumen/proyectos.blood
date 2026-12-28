@@ -38,6 +38,8 @@ pub struct Proyectos {
     pub nombre: str
     /// Carpeta de la bóveda que contiene una carpeta por proyecto.
     pub carpeta: str
+    /// La carpeta la puso el usuario.
+    pub elegida: bool = false
     pub sin_clasificar: str = "Reuniones sin clasificar"
     pub otras: str = "Otras reuniones"
     pub confianza_minima: f64 = 0.75
@@ -196,32 +198,15 @@ priv fn leer_proyecto(id: str, fuente: str) -> Proyecto fails { nucleo.ErrorMoto
     t
 }
 
-@derive(std.Json)
-priv struct Boveda { path: str, open: bool = false }
-
-@derive(std.Json)
-priv struct Bovedas { vaults: Map<str, Boveda> }
-
-/// La bóveda abierta en Obsidian, o la única que hay. Entre varias cerradas no se adivina: alguna puede ser compartida.
-priv fn boveda(r: nucleo.Rutas) -> Option<str> needs { std.sys.Fs } {
-    let texto = leer("${std.path.parent(r.config) ?? "/"}/obsidian/obsidian.json") catch { _ => return .None }
-    let b: Bovedas = std.json.decode<Bovedas>(texto) catch { std.json.Bad { .. } => return .None }
-    for (_, v) in b.vaults.entries() {
-        if v.open || b.vaults.len() == 1 { return .Some(v.path.clone()) }
-    }
-    .None
-}
-
-/// Lee `Rutas.config()/proyectos/`. Todo es opcional: sin archivos, las notas van a la bóveda de Obsidian.
+/// Lee `Rutas.config()/proyectos/`. Todo es opcional: sin archivos, las notas van a Obsidian o, si no lo hay, a Documentos.
 /// Sirve también para pintar los botones con que se elige proyecto.
 pub fn Proyectos.cargar(r: nucleo.Rutas) -> Proyectos needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
     let dir = "${r.config}/proyectos"
     let hay = existe(dir)
     let t = leer_general(if hay && existe("$dir/general.toml") { leer("$dir/general.toml")? } else { "" })?
     if t.nombre.is_empty() { t.nombre = (nucleo.Config.cargar(r) catch { nucleo.ErrorConfig { causa } => fail mal("config.toml: $causa") }).yo.clone() }
-    if t.carpeta.is_empty() {
-        t.carpeta = boveda(r) ?? { fail mal("no encuentro tu bóveda de Obsidian: ábrela una vez o pon carpeta en $dir/general.toml") }
-    }
+    t.elegida = !t.carpeta.is_empty()
+    if !t.elegida { t.carpeta = carpeta_por_defecto(r)? }
     if !hay { return t }
     let archivos = try { std.sys.Fs.list(dir)? } catch { e => fail mal("$dir: ${std.sys.IoKind.message(e.kind)}") }
     for a in archivos {

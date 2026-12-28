@@ -62,7 +62,7 @@ if [ "$(uname -m)" != x86_64 ] || ! grep -qw avx2 /proc/cpuinfo; then
   echo "ecoder necesita un procesador x86-64 con AVX2 (Intel o AMD desde 2013-2015). En ARM no funciona." >&2; exit 1
 fi
 faltan=()
-for p in curl ffmpeg notify-send:libnotify clang bwrap:bubblewrap jq bsdtar:libarchive; do command -v "${p%:*}" >/dev/null || faltan+=("${p#*:}"); done
+for p in curl ffmpeg notify-send:libnotify clang bwrap:bubblewrap jq bsdtar:libarchive gio:glib2; do command -v "${p%:*}" >/dev/null || faltan+=("${p#*:}"); done
 if [ ${#faltan[@]} -gt 0 ]; then
   echo "Falta: ${faltan[*]}" >&2
   command -v pacman >/dev/null || exit 1

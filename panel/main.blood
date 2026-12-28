@@ -54,7 +54,7 @@ fn cumplir(mut d: Disco, mut s: Panel, mut p: Procesos) needs { std.sys.Fs, std.
             .Abrir => abrir(d, mut s)
             .Ecoder { tarea, args } => { if p.ecoder(tarea, args) is .Some(r) { on_directo(mut s, .Hecho(r)) } }
             .Buscar(texto) => p.buscar(texto)
-            .Nota(ruta) => abrir_nota(ruta, mut s)
+            .Nota(ruta) => abrir_nota(d.rutas, ruta, mut s)
             .Tema => p.tema()
         }
     }
@@ -90,33 +90,16 @@ fn abrir(d: Disco, mut s: Panel) needs { std.sys.Fs } {
     }
 }
 
-/// Todo lo que no es letra, cifra o `/-_.~` va como %XX.
-fn enlace_obsidian(ruta: str) -> str {
-    let hex = "0123456789ABCDEF"
-    let u = "obsidian://open?path="
-    for i in 0..ruta.len() {
-        let c = ruta.byte(i)
-        let igual = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
-        if igual { u.push(ruta[i..i + 1]) }
-        else {
-            let (a, b) = ((c / 16).to_u64(), (c % 16).to_u64())
-            u.push("%")
-            u.push(hex[a..a + 1])
-            u.push(hex[b..b + 1])
-        }
-    }
-    u
-}
-
-/// La abre Obsidian, que sigue abierto al cerrar el panel.
-fn abrir_nota(ruta: str, mut s: Panel) needs { std.sys.Fs, std.sys.Process } {
+/// La abre Obsidian o el editor, que siguen abiertos al cerrar el panel.
+fn abrir_nota(rutas: nucleo.Rutas, ruta: str, mut s: Panel) needs { std.sys.Fs, std.sys.Process } {
     if !ruta.starts_with("/") || !(std.sys.Fs.exists(ruta) ?? false) { s.aviso = "La nota ya no está en $ruta"; return }
-    let cmd = std.sys.command("xdg-open")
-    std.sys.arg(mut cmd, enlace_obsidian(ruta))
+    let cmd = std.sys.command("gio")
+    std.sys.arg(mut cmd, "open")
+    std.sys.arg(mut cmd, nucleo.direccion_nota(rutas, ruta))
     let op = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
     match try std.sys.spawn_io(cmd, op) {
         .Ok(hijo) => soltar(move hijo)
-        .Err(_) => s.aviso = "No se pudo abrir la nota: falta xdg-open."
+        .Err(_) => s.aviso = "No se pudo abrir la nota: falta gio."
     }
 }
 

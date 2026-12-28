@@ -12,6 +12,7 @@ priv const AYUDA: str = """
     ecoder asignar ID PARTE PROYECTO pone el proyecto de una reunión
     ecoder modelos [listar|descargar|usar|borrar] [M]
     ecoder voces [listar|nombrar|unir|borrar]
+    ecoder notas obsidian|documentos  pasa las notas a tu bóveda o las deja en Documentos
     ecoder diagnostico              comprueba que todo está en su sitio
     ecoder escuchar                 el servicio (lo arranca systemd)
     """
@@ -71,7 +72,7 @@ priv fn correr(args: Vec<str>) -> u8 needs { std.sys.Host, grabadora.Linux } fai
         }
         "lista" => { lista(r)?; 0 }
         "panel" => pasar("ecoder-panel", args.slice(1, args.len()))
-        "importar" | "procesar" | "resumir" | "asignar" | "modelos" | "voces" | "diagnostico" => {
+        "importar" | "procesar" | "resumir" | "asignar" | "modelos" | "voces" | "notas" | "diagnostico" => {
             let codigo = pasar("ecoder-motor", args)
             // Despierta la cola; sin servicio, lo hará al arrancar.
             if codigo == 0 && (orden == "importar" || orden == "procesar" || orden == "resumir") {

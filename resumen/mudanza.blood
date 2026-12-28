@@ -1,0 +1,66 @@
+namespace resumen
+
+/// Dónde van las notas de quien no usa Obsidian.
+priv fn carpeta_propia(r: nucleo.Rutas) -> str needs { std.sys.Fs } { "${nucleo.documentos(r)}/Ecoder" }
+
+/// Sin carpeta elegida: las notas siguen donde ya están; si aún no hay, en la bóveda y, sin Obsidian, en Documentos.
+priv fn carpeta_por_defecto(r: nucleo.Rutas) -> str needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    let propia = carpeta_propia(r)
+    if existe(propia) { return propia }
+    match nucleo.obsidian(r) {
+        .Boveda { ruta } => ruta.clone()
+        .Ninguna => propia
+        .Varias => fail mal("no sé cuál de tus bóvedas de Obsidian usar: abre una o pon carpeta en ${r.config}/proyectos/general.toml")
+    }
+}
+
+/// La bóveda a la que se podrían pasar las notas: Obsidian llegó después que ellas y nadie ha elegido carpeta.
+pub fn boveda_nueva(r: nucleo.Rutas) -> Option<str> needs { std.sys.Fs } {
+    let propia = carpeta_propia(r)
+    let t = Proyectos.cargar(r) catch { _ => return .None }
+    if t.elegida || !existe(propia) { return .None }
+    match nucleo.obsidian(r) {
+        .Boveda { ruta } if !nucleo.dentro(propia, ruta) => .Some(ruta.clone())
+        _ => .None
+    }
+}
+
+/// Contesta a esa pregunta: pasa todas las notas a la bóveda o las deja donde están. En los dos casos queda elegido.
+/// `acordada` es la bóveda que decía la pregunta, o vacío: si ahora hay otra abierta, no se mueve nada.
+pub fn elegir_carpeta(pasar: bool, acordada: str, r: nucleo.Rutas) -> str needs { std.sys.Fs, Programas } fails { nucleo.ErrorMotor } {
+    let .Some(b) = boveda_nueva(r) else { fail mal("no hay notas que pasar a Obsidian") }
+    let antes = carpeta_propia(r)
+    if !pasar {
+        fijar_carpeta(r, antes)?
+        return antes
+    }
+    if !acordada.is_empty() && acordada != b { fail mal("ahora está abierta otra bóveda: $b") }
+    let despues = "$b/Ecoder"
+    let i: u64 = 2
+    while existe(despues) { despues = "$b/Ecoder $i"; i += 1 }
+    try { Programas.lanzar(["mv", "--", antes.clone(), despues.clone()])? } catch { e => fail mal("no se pudieron pasar las notas: ${e.causa}") }
+    fijar_carpeta(r, despues)?
+    // Cada reunión recuerda dónde está su nota.
+    for m in nucleo.listar(r) catch { nucleo.ErrorDisco { causa } => fail mal(causa) } {
+        let f = nucleo.Terminada.leer(r, m.id)
+        if nucleo.dentro(f.nota, antes) {
+            f.nota = "$despues${desde(f.nota, antes.len())}"
+            f.guardar(r, m.id) catch { nucleo.ErrorDisco { causa } => fail mal(causa) }
+        }
+        if !existe(ruta_guardado(r, m.id)) { continue }
+        let g = leer_guardado(r, m.id)?
+        for i in 0..g.partes.len() {
+            let p = g.partes[i].clone()
+            if nucleo.dentro(p.nota, antes) { p.nota = "$despues${desde(p.nota, antes.len())}" }
+            g.partes[i] = p
+        }
+        guardar(ruta_guardado(r, m.id), std.json.encode(g))?
+    }
+    despues
+}
+
+priv fn fijar_carpeta(r: nucleo.Rutas, carpeta: str) needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    let ruta = "${r.config}/proyectos/general.toml"
+    let antes = if existe(ruta) { leer(ruta)? } else { "" }
+    guardar(ruta, toml.set_string_with(antes, "carpeta", carpeta, .V1_1) catch { _ => fail mal("no se pudo cambiar $ruta") })?
+}
