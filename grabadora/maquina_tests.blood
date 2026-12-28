@@ -157,6 +157,9 @@ test "sin grabar solo, pregunta una vez y obedece la respuesta" {
     assert m.revisar(60_000).is_empty() && m.plazo() is .None
     assert m.ordenar(61_000, .Grabar)[0] == .Empezar { tipo: .Llamada, clave: "chrom", nombre: "Chromium" }
     assert m.ordenar(62_000, .Grabar).is_empty()
+    // El permiso no vale para la reunión que empieza después en la misma llamada.
+    assert m.se_oye(90_000).is_empty()
+    assert m.se_oye(1_000_000) == [.Terminar { hasta_ms: 92_000 }, .Preguntar { clave: "chrom", nombre: "Chromium" }] && !m.grabando()
 }
 
 // La misma máquina con tiempos de juguete, recorrida entera. La hora se guarda como edad de cada

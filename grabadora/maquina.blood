@@ -208,6 +208,12 @@ pub fn Maquina.se_oye(mut m: Maquina, ahora: u64) -> Vec<Accion> {
     if m.callada(g, ahora) && busca(m, g.clave) is .Some(k) {
         let nombre = m.llamadas[k].nombre.clone()
         salida.push(m.terminar(ahora))
+        if !m.automatica {
+            // El permiso era para la reunión anterior: se vuelve a preguntar.
+            m.llamadas[k].preguntada = false
+            for a in m.revisar(ahora) { salida.push(a.clone()) }
+            return salida
+        }
         salida.push(m.empezar(ahora, .Llamada, g.clave, nombre))
         m.elegir(mut salida)
         return salida
