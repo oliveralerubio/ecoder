@@ -64,7 +64,7 @@ priv fn bajar(url: str, datos: Vec<(str, str)>) -> str needs { Programas } fails
     Programas.bajar(o)?
 }
 
-/// Lo que contesta el servicio propio de un trabajo que no deja compartir los detalles de su calendario.
+/// Lo que contesta el servicio propio de un proyecto que no deja compartir los detalles de su calendario.
 @derive(std.Json)
 priv struct EventoPropio {
     start: str
@@ -116,7 +116,7 @@ priv fn zona_local(ms: u64) -> time.TimeZone needs { std.sys.Clock } {
 }
 
 /// Los eventos que se cruzan con la reunión. Un calendario que falla queda en `avisos` y no impide leer los demás.
-priv fn agenda(m: nucleo.Reunion, t: Trabajos) -> Agenda needs { std.sys.Fs, std.sys.Clock, Programas } {
+priv fn agenda(m: nucleo.Reunion, t: Proyectos) -> Agenda needs { std.sys.Fs, std.sys.Clock, Programas } {
     let a = Agenda { eventos: [], avisos: [] }
     let lo = (m.inicio_ms / 1000).to_i64() - MARGEN_S
     let hi = (fin_ms(m) / 1000).to_i64() + MARGEN_S
@@ -171,7 +171,7 @@ priv fn nombre_de_correo(correo: str) -> Option<str> {
 /// Los nombres de los invitados a la reunión de esa hora, para sugerirlos al preguntar de quién es una voz.
 /// Nunca falla: sin calendario o sin red, la lista está vacía.
 pub fn invitados(m: nucleo.Reunion, r: nucleo.Rutas) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, Programas } {
-    let t = Trabajos.cargar(r) catch { nucleo.ErrorMotor.Permanente { .. } | nucleo.ErrorMotor.Temporal { .. } => return [] }
+    let t = Proyectos.cargar(r) catch { nucleo.ErrorMotor.Permanente { .. } | nucleo.ErrorMotor.Temporal { .. } => return [] }
     let salida: Vec<str> = []
     for e in agenda(m, t).eventos {
         let nombres = e.nombres.clone()

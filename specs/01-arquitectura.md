@@ -42,7 +42,8 @@ Separarlos da tres cosas: el servicio no carga las bibliotecas de GPU, al termin
 - **Por qué el socket de PulseAudio:** es estable, PipeWire lo sirve siempre y evita tanto C como memoria sin comprobar. El servidor ya entrega 16 kHz mono y avisa por eventos.
 - **Por qué `curl` y no el HTTPS de Blood:** su propia documentación dice que su criptografía no está auditada, y por ahí viajan claves de pago.
 - **Vulkan y no CUDA:** la descarga es mucho menor y ya rinde de sobra (ver medidas).
-- `dependencias.sh` descarga lo fijado en `vendor/` y comprueba su SHA-256.
+- **Equipo:** x86-64 con AVX2, que exige Blood; transcribe.cpp y sherpa-onnx se descargan compilados solo para x86-64. El instalador lo comprueba.
+- `construir` trae los paquetes de Blood de `package.lock`. `dependencias.sh` descarga lo fijado en `vendor/` y comprueba su SHA-256.
 - Blood rechaza `$ORIGIN` en Linux, así que el lanzador fija `LD_LIBRARY_PATH`.
 
 ## Archivos

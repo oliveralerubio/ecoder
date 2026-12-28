@@ -36,9 +36,9 @@ priv const INICIO: u64 = 1797847200000
 priv fn rutas() -> nucleo.Rutas { nucleo.Rutas { datos: "/d", config: "/c", ejecucion: "/x" } }
 
 priv fn preparar() needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
-    guardar("/c/trabajos/general.toml", "nombre = \"Eva\"\nareas = \"/b/Trabajo\"\nics = \"/s/ics\"\nal_terminar = [[\"contar\"]]\n")?
-    guardar("/c/trabajos/acme.toml", "nombre = \"Acme\"\nreglas = \"Lo de barcos es suyo.\"\n[calendario]\nnombre = \"Calendario de Acme\"\nurl = \"/s/url\"\nclave = \"/s/clave\"\n")?
-    guardar("/c/trabajos/beta.toml", "nombre = \"Beta\"\ncontexto = [\"/k/hechos.md\"]\nal_terminar = [[\"avisar\", \"beta\"]]\n[banco]\narchivo = \"/k/nuevo.md\"\nguardar = [\"sellar\"]\n")?
+    guardar("/c/proyectos/general.toml", "nombre = \"Eva\"\ncarpeta = \"/b/Trabajo\"\nics = \"/s/ics\"\nal_terminar = [[\"contar\"]]\n")?
+    guardar("/c/proyectos/acme.toml", "nombre = \"Acme\"\nreglas = \"Lo de barcos es suyo.\"\n[calendario]\nnombre = \"Calendario de Acme\"\nurl = \"/s/url\"\nclave = \"/s/clave\"\n")?
+    guardar("/c/proyectos/beta.toml", "nombre = \"Beta\"\ncontexto = [\"/k/hechos.md\"]\nal_terminar = [[\"avisar\", \"beta\"]]\n[banco]\narchivo = \"/k/nuevo.md\"\nguardar = [\"sellar\"]\n")?
     guardar("/k/hechos.md", "Beta fabrica faros.")?
     guardar("$DATOS/reunion.json", "{}")?
     guardar("/b/Trabajo/Acme/Proyectos/Barco.md", "---\netiqueta: barco\nestado: Activo\nactualizado: 2026-01-01\n---\n## Qué es\n\nUn barco.\n\n## Avances\n\n_Sin entradas todavía._\n")?
@@ -59,9 +59,9 @@ priv fn transcripcion() -> nucleo.Transcripcion {
     t
 }
 
-priv fn recap(trabajo: str, confianza: f64, titulo: str, tareas: Vec<Tarea>, tramos: Vec<Intervalo>) -> Recap {
+priv fn recap(proyecto: str, confianza: f64, titulo: str, tareas: Vec<Tarea>, tramos: Vec<Intervalo>) -> Recap {
     Recap {
-        trabajo: trabajo.clone(), confianza, motivo_clasificacion: "Por el tema", titulo: titulo.clone()
+        proyecto: proyecto.clone(), confianza, motivo_clasificacion: "Por el tema", titulo: titulo.clone()
         resumen: ["Persona 1 explicó el plan"], decisiones: [], ideas_clave: [], mis_tareas: tareas.clone()
         compromisos_otros: [Compromiso { persona: "Persona 1", compromiso: "Enviar el acta" }]
         personas: [Rol { nombre: "Persona 1", rol: "ventas" }]
@@ -72,14 +72,14 @@ priv fn recap(trabajo: str, confianza: f64, titulo: str, tareas: Vec<Tarea>, tra
 
 priv fn contesta(n: u64, r: Vec<Recap>) needs { std.sys.Fs } fails { nucleo.ErrorMotor } { guardar("/modelo/$n.json", std.json.encode(Respuesta { reuniones: r.clone() }))? }
 
-priv fn tarea(t: str, pasos: Vec<str>) -> Tarea { Tarea { tarea: t.clone(), proyecto: "barco", pasos: pasos.clone() } }
+priv fn tarea(t: str, pasos: Vec<str>) -> Tarea { Tarea { tarea: t.clone(), subproyecto: "barco", pasos: pasos.clone() } }
 
-test "una reunión clara deja su nota, su proyecto, su contexto y sus órdenes" {
+test "una reunión clara deja su nota, su subproyecto, su contexto y sus órdenes" {
     provide { Prueba } {
         preparar()?
         contesta(0, [recap("acme", 0.9, "Plan: del barco", [tarea("Pintar el casco", ["Lijar", "Pintar"])], [])])?
         let res = resumir(reunion(), transcripcion(), rutas(), nucleo.Config { vocabulario: ["Omarchy"], ..nucleo.Config.por_defecto() })?
-        assert res.notas.len() == 1 && res.notas[0].trabajo == "acme" && res.notas[0].tareas == 1 && res.notas[0].datos == 1
+        assert res.notas.len() == 1 && res.notas[0].proyecto == "acme" && res.notas[0].tareas == 1 && res.notas[0].datos == 1
         assert res.notas[0].ruta == "/b/Trabajo/Acme/Reuniones/2026-12-21 1000 Plan del barco.md"
         let nota = leer(res.notas[0].ruta)?
         assert nota.contains("\n- [ ] Pintar el casco [[2026-12-21 1000 Plan del barco#^grupo-") && nota.contains("|2 puntos]] #acme #barco ➕ 2026-12-21\n  - Lijar ^grupo-")
@@ -92,12 +92,34 @@ test "una reunión clara deja su nota, su proyecto, su contexto y sus órdenes" 
     }
 }
 
-test "con poca confianza se pregunta y asignar la lleva a su trabajo" {
+test "sin proyectos la nota va a la bóveda abierta, con sus tareas y sin preguntar" {
+    provide { Prueba } {
+        guardar("$DATOS/reunion.json", "{}")?
+        contesta(0, [recap("otra", 0.2, "Plan", [tarea("Pintar", [])], [])])?
+        assert (try resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())) is .Err(.Permanente { .. })
+        guardar("/obsidian/obsidian.json", "{\"vaults\":{\"a\":{\"path\":\"/vieja\"},\"c\":{\"path\":\"/otra\"}}}")?
+        assert (try Proyectos.cargar(rutas())) is .Err(.Permanente { .. })
+        guardar("/obsidian/obsidian.json", "{\"vaults\":{\"a\":{\"path\":\"/vieja\",\"ts\":1},\"b\":{\"path\":\"/b\",\"ts\":2,\"open\":true},\"c\":{\"path\":\"/otra\"}}}")?
+        let n = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].clone()
+        assert n.ruta == "/b/Reuniones/2026-12-21 1000 Plan.md" && n.proyecto == "otra" && n.tareas == 1
+        let nota = leer(n.ruta)?
+        assert nota.contains("- [ ] Pintar ➕ 2026-12-21") && nota.contains("] Yo: Esta") && nota.contains(" · 20 min\n") && !nota.contains("proyecto:") && !nota.contains("Contexto")
+        // Un proyecto necesita solo su nombre.
+        guardar("/c/proyectos/acme.toml", "nombre = \"Acme\"\n")?
+        contesta(0, [recap("acme", 0.4, "Plan", [tarea("Pintar", [])], [])])?
+        assert resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].proyecto == ""
+        contesta(0, [recap("acme", 0.9, "Plan", [tarea("Pintar", [])], [])])?
+        let luego = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].clone()
+        assert luego.ruta == "/b/Acme/Reuniones/2026-12-21 1000 Plan.md" && !existe(n.ruta) && leer(luego.ruta)?.contains("\nproyecto: \"Acme\"\n") && leer(luego.ruta)?.contains("- [ ] Pintar #acme ➕")
+    }
+}
+
+test "con poca confianza se pregunta y asignar la lleva a su proyecto" {
     provide { Prueba } {
         preparar()?
         contesta(0, [recap("acme", 0.6, "Duda", [tarea("Pintar", [])], [])])?
         let nota = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].clone()
-        assert nota.trabajo == "" && nota.propuesta == "acme" && nota.ruta.contains("/Reuniones sin clasificar/")
+        assert nota.proyecto == "" && nota.propuesta == "acme" && nota.ruta.contains("/Reuniones sin clasificar/")
         assert !leer(nota.ruta)?.contains("- [ ]") && !existe("/ordenes")
         let puesta = asignar(reunion(), 0, "beta", transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].clone()
         assert !existe(nota.ruta) && leer(puesta.ruta)?.contains("- [ ] Pintar #beta ➕") && leer(puesta.ruta)?.contains("1.00 — Elegido a mano por Eva")
@@ -105,8 +127,8 @@ test "con poca confianza se pregunta y asignar la lleva a su trabajo" {
         assert leer("/ordenes")? == "sellar Reunión 2026-12-21 1000: 1 dato sin integrar\navisar beta\ncontar\n"
         // Rehacerla respeta lo elegido a mano.
         contesta(0, [recap("acme", 0.95, "Duda", [], [])])?
-        assert resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].trabajo == "beta"
-        // Y al sacarla de ese trabajo, su banco la olvida.
+        assert resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].proyecto == "beta"
+        // Y al sacarla de ese proyecto, su banco la olvida.
         let _ = asignar(reunion(), 0, "acme", transcripcion(), rutas(), nucleo.Config.por_defecto())?
         assert !leer("/k/nuevo.md")?.contains("Luis")
         assert (try asignar(reunion(), 0, "nadie", transcripcion(), rutas(), nucleo.Config.por_defecto())) is .Err(_)
@@ -127,7 +149,7 @@ test "rehacer una nota conserva las tareas marcadas y editadas" {
     }
 }
 
-test "rehacer con menos confianza no saca la nota de su trabajo, y pasarla a otra conserva lo marcado" {
+test "rehacer con menos confianza no saca la nota de su proyecto, y pasarla a otra conserva lo marcado" {
     provide { Prueba } {
         preparar()?
         contesta(0, [recap("acme", 0.9, "Plan", [tarea("Pintar", [])], [])])?
@@ -135,7 +157,7 @@ test "rehacer con menos confianza no saca la nota de su trabajo, y pasarla a otr
         guardar(ruta, leer(ruta)?.replace("- [ ] Pintar", "- [x] Pintar"))?
         contesta(0, [recap("beta", 0.4, "Plan", [tarea("Pintar", [])], [])])?
         let n = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].clone()
-        assert n.trabajo == "acme" && n.ruta == ruta && leer(ruta)?.contains("- [x] Pintar")
+        assert n.proyecto == "acme" && n.ruta == ruta && leer(ruta)?.contains("- [x] Pintar")
         let otra = asignar(reunion(), 0, "otra", transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].ruta.clone()
         assert otra != ruta && !existe(ruta) && leer(otra)?.contains("- [x] Pintar") && !leer(otra)?.contains("#acme")
     }
@@ -165,7 +187,7 @@ test "una de dos partes movida a mano sigue en su nota al rehacer" {
         let mia = asignar(reunion(), 1, "otra", transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas[0].ruta.clone()
         contesta(0, dos)?
         let luego = resumir(reunion(), transcripcion(), rutas(), nucleo.Config.por_defecto())?.notas
-        assert luego[1].ruta == mia && luego[1].trabajo == "otra"
+        assert luego[1].ruta == mia && luego[1].proyecto == "otra"
     }
 }
 
@@ -212,7 +234,7 @@ test "el calendario da pistas e invitados, y si falla no impide el resumen ni en
         assert res.notas.len() == 1 && res.avisos == ["calendario de Acme: curl terminó con el código 6"]
         assert leer("/modelo/recibido")?.contains("{\"calendario\":\"Eva\",\"titulo\":\"Astillero, plan\",\"inicio\":\"10:05\",\"organizador\":\"\",\"dominios_invitados\":[\"barcos.example\"],\"invitados\":[\"Luis: jefe\"],\"descripcion\":\"\"}")
         guardar("/red/propio", "[{\"start\":\"2026-12-21T10:00:00.000Z\",\"end\":\"2026-12-21T11:00:00.000Z\",\"title\":\"Junta\",\"guests\":[\"Ana.Paz@acme.example\"],\"id\":7},{\"start\":\"2026-12-21T10:00:00.000Z\",\"end\":\"2026-12-21T11:00:00.000Z\",\"my_status\":\"NO\"},{\"start\":\"2026-12-21T12:00:00.000Z\",\"end\":\"2026-12-21T13:00:00.000Z\"}]")?
-        let a = agenda(reunion(), Trabajos.cargar(rutas())?)
+        let a = agenda(reunion(), Proyectos.cargar(rutas())?)
         assert a.avisos.is_empty() && a.eventos.len() == 2 && a.eventos[1].titulo == "Junta" && a.eventos[1].calendario == "Calendario de Acme"
         assert invitados(reunion(), rutas()).contains("Ana Paz")
     }
@@ -263,12 +285,11 @@ test "una grabación corta no se resume" {
 
 priv fn error_general(s: str) -> str { match try leer_general(s) { .Err(.Permanente { causa }) => causa.clone(), _ => "" } }
 
-test "los errores de los archivos de trabajo dicen qué corregir" {
-    assert error_general("nombre = \"Eva\"\n").contains("falta areas")
-    assert error_general("nombre = \"Eva\"\nareas = \"relativa\"\n").contains("empiece por /")
+test "los errores de los archivos de proyecto dicen qué corregir" {
+    assert error_general("nombre = \"Eva\"\ncarpeta = \"relativa\"\n").contains("empiece por /")
     assert error_general("nombra = \"Eva\"\n").contains("nombra no existe")
     assert error_general("al_terminar = [[]]\n").contains("orden vacía")
-    assert (try leer_trabajo("x", "nombre = \"../fuera\"\n")) is .Err(_)
+    assert (try leer_proyecto("x", "nombre = \"../fuera\"\n")) is .Err(_)
 }
 
 test "lo que Whisper inventa en los silencios no entra" {

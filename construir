@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
+# Los paquetes de Blood fijados en package.lock; si ya están, no usa la red.
+blood pkg fetch >/dev/null
 ./dependencias.sh
 if [ "${1:-}" = prueba ]; then
   shift; export LD_RUN_PATH="$PWD/vendor/lib"

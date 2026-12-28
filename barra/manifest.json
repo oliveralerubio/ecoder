@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "ecoder.grabando",
+  "name": "Ecoder",
+  "version": "1.0.0",
+  "author": "Ecoder",
+  "description": "Se enciende mientras ecoder graba una reunión",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "Ecoder.qml" },
+  "barWidget": {
+    "displayName": "Ecoder",
+    "description": "Se enciende mientras ecoder graba una reunión; un clic la termina",
+    "category": "Status",
+    "allowMultiple": false,
+    "defaultSection": "centerEnd"
+  }
+}

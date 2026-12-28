@@ -7,7 +7,7 @@ Se escuchan los eventos del servidor de sonido (`subscribe`); no se consulta cad
 Hay llamada cuando una app de la lista tiene **a la vez** el micrófono abierto y audio saliendo, los dos activos, durante 12 segundos. Exigir ambos evita grabar un dictado o una nota de voz.
 
 - Se identifica la app por `application.process.binary` y `application.name`. Vienen en las propiedades de cada flujo.
-- La llamada sigue mientras quede el micrófono **o** la salida. Termina a los 10 segundos sin micrófono; reabrirlo antes la continúa. El plazo es corto para no juntar dos llamadas seguidas, que pueden ser de trabajos distintos.
+- La llamada sigue mientras quede el micrófono **o** la salida. Termina a los 10 segundos sin micrófono; reabrirlo antes la continúa. El plazo es corto para no juntar dos llamadas seguidas, que pueden ser de proyectos distintos.
 - Si en una llamada abierta vuelve a oírse algo tras 15 minutos de silencio, empieza otra reunión.
 - El nombre («Google Meet», «Zoom»…) sale de los títulos de ventana de Hyprland. Si falla, se usa el de la app.
 - Falso positivo conocido: dictar en el navegador mientras suena un video. Se resuelve con **Descartar**.
@@ -47,7 +47,7 @@ Al arrancar, toda reunión en `grabando` es de un corte. Se recorta el FLAC al �
 | Voz nueva | ¿Quién es? «{frase suya}» | hasta 3 nombres sugeridos, Otro |
 | Falla sin remedio | No pude {paso} · {causa} | Reintentar |
 
-El de inicio dura 20 segundos; después se puede usar `ecoder descartar`. Mientras graba, el indicador de la barra está encendido.
+El de inicio dura 20 segundos; después se puede usar `ecoder descartar`. Mientras graba, el indicador de la barra está encendido, si se añadió con `./instalar.sh omarchy`.
 
 ## Se acepta cuando
 

@@ -17,7 +17,34 @@ ecoder panel             # la ventana
 ecoder ayuda             # todos los comandos
 ```
 
-Necesita Linux con PipeWire, una GPU con Vulkan (con la CPU también va, más lento), `curl`, `ffmpeg`, `libnotify`, `clang`, `bubblewrap` y `jq`. La configuración va en `~/.config/ecoder/config.toml`, y los trabajos para clasificar y resumir, en `~/.config/ecoder/trabajos/`.
+Funciona en cualquier Omarchy con un procesador Intel o AMD con AVX2 (desde 2013-2015); en ARM no. El instalador pone lo que falte y, la primera vez, pregunta si añade **F10** para grabar, **SUPER+ALT+M** para la ventana y un indicador en la barra (Omarchy 4). Nunca cambia un atajo que ya uses. Para añadirlos después: `./instalar.sh omarchy`.
+
+Con una GPU con Vulkan va más rápido, pero la CPU basta. La primera reunión descarga los modelos, unos GB. En otro Linux con PipeWire necesita además `curl`, `ffmpeg`, `libnotify`, `clang`, `bubblewrap`, `jq` y `libarchive`.
+
+## Resumen y proyectos
+
+Para tener resúmenes basta elegir una IA en `~/.config/ecoder/config.toml`. Las notas van a `Reuniones`, en la bóveda que tengas abierta en Obsidian:
+
+```toml
+[resumen]
+motor = "claude"
+
+[proveedor.claude]
+tipo = "claude"
+clave = "env:ANTHROPIC_API_KEY"   # o "cmd:orden que la imprime"
+```
+
+El servicio debe ver esa variable; con `cmd:` no hace falta.
+
+Si quieres separar las reuniones por trabajo, cliente o tema, crea un archivo por proyecto en `~/.config/ecoder/proyectos/`. Solo el nombre es obligatorio:
+
+```toml
+# ~/.config/ecoder/proyectos/tienda.toml
+nombre = "Tienda"
+reglas = "Todo lo de pedidos y proveedores es de aquí."
+```
+
+Ecoder decide de qué proyecto es cada reunión, deja la nota en `Tienda/Reuniones` y pregunta si duda. El [spec 05](specs/05-resumen.md) explica las demás opciones.
 
 ## Medido
 

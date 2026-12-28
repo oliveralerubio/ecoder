@@ -76,9 +76,9 @@ priv fn repartir(lineas: Vec<Linea>, v: Vec<Trozo>, dentro: bool) -> Vec<Linea> 
 priv fn agrupar_tareas(v: Vec<Tarea>) -> Vec<Tarea> {
     let grupos: Vec<Tarea> = []
     for t in v {
-        let g = Tarea { tarea: una_linea(t.tarea), fecha_limite: una_linea(t.fecha_limite), proyecto: una_linea(t.proyecto), pasos: [] }
+        let g = Tarea { tarea: una_linea(t.tarea), fecha_limite: una_linea(t.fecha_limite), subproyecto: una_linea(t.subproyecto), pasos: [] }
         if g.tarea.is_empty() { continue }
-        let i = grupos.find_index({ x => igual(x.tarea, g.tarea) && x.proyecto == g.proyecto && x.fecha_limite == g.fecha_limite }) ?? grupos.len()
+        let i = grupos.find_index({ x => igual(x.tarea, g.tarea) && x.subproyecto == g.subproyecto && x.fecha_limite == g.fecha_limite }) ?? grupos.len()
         if i == grupos.len() { grupos.push(g) }
         for p in t.pasos {
             let paso = sin_casilla(una_linea(p))
@@ -90,7 +90,7 @@ priv fn agrupar_tareas(v: Vec<Tarea>) -> Vec<Tarea> {
 }
 
 priv fn es_paso(grupos: Vec<Tarea>, t: Tarea) -> bool {
-    grupos.any({ x => x.proyecto == t.proyecto && x.pasos.any({ p => igual(p, t.tarea) }) })
+    grupos.any({ x => x.subproyecto == t.subproyecto && x.pasos.any({ p => igual(p, t.tarea) }) })
 }
 
 priv fn igual(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
@@ -105,7 +105,7 @@ priv fn sin_casilla(s: str) -> str {
 priv fn es_fecha(s: str) -> bool { (try std.time.parse_date(s)).is_ok() }
 
 /// Una tarea con el formato del plugin Tasks de Obsidian, o una viñeta si no lleva seguimiento.
-priv fn linea_tarea(t: Tarea, trabajo: str, etiquetas: Vec<str>, creada: str, seguimiento: bool, nota: str) -> str {
+priv fn linea_tarea(t: Tarea, proyecto: str, etiquetas: Vec<str>, creada: str, seguimiento: bool, nota: str) -> str {
     let detalle = ["  - $p" for p in t.pasos]
     let salida = ""
     if !seguimiento {
@@ -114,14 +114,14 @@ priv fn linea_tarea(t: Tarea, trabajo: str, etiquetas: Vec<str>, creada: str, se
     } else {
         salida.push("- [ ] ${t.tarea}")
         if t.pasos.len() > 1 {
-            let suma = std.crypto.sha256("$nota\n${t.tarea}\n${t.proyecto}\n${t.fecha_limite}\n")
+            let suma = std.crypto.sha256("$nota\n${t.tarea}\n${t.subproyecto}\n${t.fecha_limite}\n")
             let huella = std.text.to_hex([x for x in suma])
             let ancla = "grupo-${huella[0..14]}"
             salida.push(" [[$nota#^$ancla|${t.pasos.len()} puntos]]")
             detalle[0].push(" ^$ancla")
         }
-        salida.push(" #$trabajo")
-        if !t.proyecto.is_empty() && etiquetas.contains(t.proyecto) { salida.push(" #${t.proyecto}") }
+        if !proyecto.is_empty() { salida.push(" #$proyecto") }
+        if !t.subproyecto.is_empty() && etiquetas.contains(t.subproyecto) { salida.push(" #${t.subproyecto}") }
         salida.push(" ➕ $creada")
         if es_fecha(t.fecha_limite) { salida.push(" 📅 ${t.fecha_limite}") }
     }
@@ -134,8 +134,9 @@ priv fn vinetas(v: Vec<str>) -> str { if v.is_empty() { "—" } else { std.text.
 /// Lo que cambia de una nota a otra de la misma grabación.
 priv struct Portada {
     id: str
-    trabajo: str
-    nombre_trabajo: str
+    /// Los dos van vacíos si no hay proyectos definidos.
+    proyecto: str
+    nombre_proyecto: str
     /// `AAAA-MM-DD HH:MM`.
     fecha: str
     minutos: u64
@@ -147,15 +148,16 @@ priv struct Portada {
 
 priv fn nota_markdown(r: Recap, p: Portada, lineas: Vec<Linea>) -> str {
     let creada = p.fecha[0..10].clone()
-    let tareas = [linea_tarea(t, p.trabajo, p.etiquetas, creada, p.seguimiento, p.nota) for t in r.mis_tareas]
+    let tareas = [linea_tarea(t, p.proyecto, p.etiquetas, creada, p.seguimiento, p.nota) for t in r.mis_tareas]
     let otros = ["**${c.persona}**: ${c.compromiso}" for c in r.compromisos_otros]
     let personas = ["${wikilink(x.nombre)} — ${x.rol}" for x in r.personas]
+    let propiedad = if p.nombre_proyecto.is_empty() { "" } else { "\nproyecto: ${std.json.encode(p.nombre_proyecto)}" }
+    let enlace = if p.nombre_proyecto.is_empty() { "" } else { " · [[${p.nombre_proyecto} - Contexto|${p.nombre_proyecto}]]" }
     let confianza = std.text.fmt_f64_fixed_ties_even(r.confianza, 2)
     """
     ---
     tipo: "reunión"
-    fecha: ${std.json.encode(p.fecha)}
-    trabajo: ${std.json.encode(p.nombre_trabajo)}
+    fecha: ${std.json.encode(p.fecha)}$propiedad
     duracion_min: ${p.minutos}
     personas: ${lista_json([x.nombre.clone() for x in r.personas])}
     clasificacion: ${std.json.encode("$confianza — ${r.motivo_clasificacion}")}
@@ -163,7 +165,7 @@ priv fn nota_markdown(r: Recap, p: Portada, lineas: Vec<Linea>) -> str {
     ---
     # ${r.titulo}
 
-    ${p.fecha} · ${p.minutos} min · [[${p.nombre_trabajo} - Contexto|${p.nombre_trabajo}]]
+    ${p.fecha} · ${p.minutos} min$enlace
 
     ## Resumen
     ${vinetas(r.resumen)}

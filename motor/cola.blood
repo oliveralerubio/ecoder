@@ -99,7 +99,7 @@ priv fn resumir(m: nucleo.Reunion, r: nucleo.Rutas, c: nucleo.Config) needs { st
             fin.titulo = res.notas[0].titulo.clone()
             fin.nota = res.notas[0].ruta.clone()
         }
-        for n in res.notas { if n.trabajo.is_empty() { fin.preguntas.push(pregunta_trabajo(m, n, r)) } }
+        for n in res.notas { if n.proyecto.is_empty() { fin.preguntas.push(pregunta_proyecto(m, n, r)) } }
     }
     let invitados = resumen.invitados(m, r)
     let voces = personas.cargar(r) catch { personas.ErrorVoces { causa } => fail mal(causa) }
@@ -111,9 +111,9 @@ priv fn leer_transcripcion(r: nucleo.Rutas, id: str) -> nucleo.Transcripcion nee
     nucleo.Transcripcion.leer(r, id) catch { nucleo.ErrorDisco { causa } => fail mal(causa) }
 }
 
-priv fn pregunta_trabajo(m: nucleo.Reunion, n: resumen.Nota, r: nucleo.Rutas) -> nucleo.Pregunta needs { std.sys.Fs } {
-    let p = nucleo.Pregunta { titulo: "¿De qué trabajo es?", cuerpo: "«${n.titulo}». ${n.motivo}", respuestas: [] }
-    if (try resumen.Trabajos.cargar(r)) is .Ok(t) {
+priv fn pregunta_proyecto(m: nucleo.Reunion, n: resumen.Nota, r: nucleo.Rutas) -> nucleo.Pregunta needs { std.sys.Fs } {
+    let p = nucleo.Pregunta { titulo: "¿De qué proyecto es?", cuerpo: "«${n.titulo}». ${n.motivo}", respuestas: [] }
+    if (try resumen.Proyectos.cargar(r)) is .Ok(t) {
         for w in t.lista { p.respuestas.push(nucleo.Respuesta { texto: w.nombre.clone(), orden: ["asignar", m.id.clone(), "${n.parte}", w.id.clone()] }) }
     }
     p.respuestas.push(nucleo.Respuesta { texto: "Otro", orden: ["asignar", m.id.clone(), "${n.parte}", "otra"] })

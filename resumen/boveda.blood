@@ -1,18 +1,19 @@
 namespace resumen
 
-/// Un proyecto abierto de un trabajo: `<trabajo>/Proyectos/<nombre>.md` con la propiedad `etiqueta`.
+/// Un subproyecto abierto de un proyecto: `<proyecto>/Proyectos/<nombre>.md` con la propiedad `etiqueta`.
 @derive(std.Json, Eq)
-pub struct Proyecto { pub etiqueta: str, pub nombre: str, pub que_es: str }
+pub struct Subproyecto { pub etiqueta: str, pub nombre: str, pub que_es: str }
 
-priv fn carpeta_trabajo(t: Trabajos, w: Trabajo) -> str { "${t.areas}/${w.nombre}" }
+priv fn carpeta_proyecto(t: Proyectos, w: Proyecto) -> str { "${t.carpeta}/${w.nombre}" }
 
-priv fn carpeta_reuniones(t: Trabajos, trabajo: str) -> str {
-    match t.trabajo(trabajo) { .Some(w) => "${carpeta_trabajo(t, w)}/Reuniones", .None => "${t.areas}/${t.otras}" }
+/// Sin proyectos definidos todo va junto, a `Reuniones`.
+priv fn carpeta_reuniones(t: Proyectos, proyecto: str) -> str {
+    match t.proyecto(proyecto) { .Some(w) => "${carpeta_proyecto(t, w)}/Reuniones", .None => "${t.carpeta}/${if t.lista.is_empty() { "Reuniones" } else { t.otras }}" }
 }
 
-/// Las notas de proyecto que se pueden leer, sin las copias en conflicto de Syncthing.
-priv fn notas_proyecto(t: Trabajos, w: Trabajo) -> Vec<(str, str)> needs { std.sys.Fs } {
-    let dir = "${carpeta_trabajo(t, w)}/Proyectos"
+/// Las notas de subproyecto que se pueden leer, sin las copias en conflicto de Syncthing.
+priv fn notas_subproyecto(t: Proyectos, w: Proyecto) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let dir = "${carpeta_proyecto(t, w)}/Proyectos"
     let salida: Vec<(str, str)> = []
     if !existe(dir) { return salida }
     for e in std.sys.Fs.list(dir) ?? [] {
@@ -29,9 +30,9 @@ priv fn propiedad_nota(nota: str, clave: str) -> str {
     ""
 }
 
-priv fn proyectos(t: Trabajos, w: Trabajo) -> Vec<Proyecto> needs { std.sys.Fs } {
-    let salida: Vec<Proyecto> = []
-    for n in notas_proyecto(t, w) {
+priv fn subproyectos(t: Proyectos, w: Proyecto) -> Vec<Subproyecto> needs { std.sys.Fs } {
+    let salida: Vec<Subproyecto> = []
+    for n in notas_subproyecto(t, w) {
         let etq = propiedad_nota(n.1, "etiqueta")
         if etq.is_empty() || propiedad_nota(n.1, "estado") == "Hecho" { continue }
         let que = ""
@@ -43,17 +44,17 @@ priv fn proyectos(t: Trabajos, w: Trabajo) -> Vec<Proyecto> needs { std.sys.Fs }
                 }
             }
         }
-        salida.push(Proyecto { etiqueta: etq, nombre: tallo(n.0), que_es: que })
+        salida.push(Subproyecto { etiqueta: etq, nombre: tallo(n.0), que_es: que })
     }
     salida
 }
 
-/// Una entrada en «## Avances» de cada proyecto que recibió tareas de esta reunión, una sola vez.
-priv fn anotar_en_proyectos(t: Trabajos, w: Trabajo, r: Recap, nota: str, hoy: str) needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+/// Una entrada en «## Avances» de cada subproyecto que recibió tareas de esta reunión, una sola vez.
+priv fn anotar_en_subproyectos(t: Proyectos, w: Proyecto, r: Recap, nota: str, hoy: str) needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
     let nombre = tallo(nota)
-    for n in notas_proyecto(t, w) {
+    for n in notas_subproyecto(t, w) {
         let etq = propiedad_nota(n.1, "etiqueta")
-        let suyas = [x.tarea.clone() for x in r.mis_tareas if !etq.is_empty() && x.proyecto == etq]
+        let suyas = [x.tarea.clone() for x in r.mis_tareas if !etq.is_empty() && x.subproyecto == etq]
         if suyas.is_empty() || n.1.contains("[[$nombre]]") { continue }
         let .Some(par) = partir(n.1, "## Avances") else { continue }
         let resto = std.text.trim_start(par.1)
@@ -72,10 +73,10 @@ priv fn con_fecha(cabeza: str, hoy: str) -> str {
     std.text.join(lineas, "\n")
 }
 
-priv fn ruta_contexto(t: Trabajos, w: Trabajo) -> str { "${carpeta_trabajo(t, w)}/${w.nombre} - Contexto.md" }
+priv fn ruta_contexto(t: Proyectos, w: Proyecto) -> str { "${carpeta_proyecto(t, w)}/${w.nombre} - Contexto.md" }
 
-/// Lo que ya se sabe de un trabajo. Un archivo que falta no impide clasificar con los demás.
-priv fn contexto(t: Trabajos, w: Trabajo) -> str needs { std.sys.Fs } {
+/// Lo que ya se sabe de un proyecto. Un archivo que falta no impide clasificar con los demás.
+priv fn contexto(t: Proyectos, w: Proyecto) -> str needs { std.sys.Fs } {
     let partes: Vec<str> = []
     let archivos = w.contexto.clone()
     if archivos.is_empty() { archivos.push(ruta_contexto(t, w)) }
@@ -90,11 +91,11 @@ priv fn nuevos_de(c: ContextoNuevo, i: u64) -> Vec<str> {
     match i { 0 => c.personas.clone(), 1 => c.proyectos.clone(), 2 => c.glosario.clone(), _ => c.decisiones_vigentes.clone() }
 }
 
-/// Añade a `<trabajo> - Contexto.md` lo que aún no está. Devuelve cuántos datos.
-priv fn ampliar_contexto(t: Trabajos, w: Trabajo, r: Recap, nota: str) -> u64 needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+/// Añade a `<proyecto> - Contexto.md` lo que aún no está. Devuelve cuántos datos.
+priv fn ampliar_contexto(t: Proyectos, w: Proyecto, r: Recap, nota: str) -> u64 needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
     let ruta = ruta_contexto(t, w)
     let texto = if existe(ruta) { leer(ruta)? } else {
-        let s = "# ${w.nombre} - Contexto\n\nBase de conocimientos de ${w.nombre}. La amplía sola cada resumen de reunión (ecoder) y sirve para reconocer de qué trabajo es cada reunión. Puedes editarla a mano: corrige o borra lo que no sirva.\n\n"
+        let s = "# ${w.nombre} - Contexto\n\nBase de conocimientos de ${w.nombre}. La amplía sola cada resumen de reunión (ecoder) y sirve para reconocer de qué proyecto es cada reunión. Puedes editarla a mano: corrige o borra lo que no sirva.\n\n"
         for x in SECCIONES { s.push("## $x\n\n") }
         s
     }
@@ -134,7 +135,7 @@ priv fn al_final_de(texto: str, titulo: str, nuevos: Vec<str>) -> str {
 }
 
 /// Deja lo nuevo de la reunión en el archivo del banco y quita lo que esa misma reunión hubiera dejado antes.
-/// Sin recap solo quita: la reunión resultó ser de otro trabajo.
+/// Sin recap solo quita: la reunión resultó ser de otro proyecto.
 priv fn anotar_en_banco(b: Banco, r: Option<Recap>, nota: str) -> u64 needs { std.sys.Fs, Programas } fails { nucleo.ErrorMotor, ErrorPrograma } {
     let antes = if existe(b.archivo) { leer(b.archivo)? } else { "# Recién llegado de las reuniones\n\n## Sin integrar\n" }
     let nombre = tallo(nota)

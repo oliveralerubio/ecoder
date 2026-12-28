@@ -6,7 +6,7 @@ namespace grabadora
 @derive(Copy, Eq, Hash)
 pub struct Tiempos {
     pub deteccion_ms: u64 = 12_000
-    /// Corto: entre dos llamadas seguidas en el mismo navegador apenas pasa tiempo, y juntarlas mezclaría dos trabajos.
+    /// Corto: entre dos llamadas seguidas en el mismo navegador apenas pasa tiempo, y juntarlas mezclaría dos proyectos.
     pub sin_mic_ms: u64 = 10_000
     pub silencio_manual_ms: u64 = 300_000
     pub silencio_llamada_ms: u64 = 900_000

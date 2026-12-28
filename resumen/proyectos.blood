@@ -7,17 +7,17 @@ pub struct CalendarioPropio {
     pub clave: str
 }
 
-/// Hechos de un trabajo que viven en su propia carpeta, con un archivo donde dejar lo nuevo de cada reunión.
+/// Hechos de un proyecto que viven en su propia carpeta, con un archivo donde dejar lo nuevo de cada reunión.
 pub struct Banco {
     pub archivo: str
     /// Orden que comprueba y guarda la versión; recibe el motivo como último argumento.
     pub guardar: Vec<str>
 }
 
-/// `trabajos/<id>.toml`. El id es la etiqueta de sus tareas en Obsidian.
-pub struct Trabajo {
+/// `proyectos/<id>.toml`. El id es la etiqueta de sus tareas en Obsidian.
+pub struct Proyecto {
     pub id: str
-    /// También es su carpeta dentro de la de trabajo.
+    /// También es su carpeta dentro de `Proyectos.carpeta`.
     pub nombre: str
     /// Instrucciones propias para el modelo: cómo reconocerlo y qué anotar.
     pub reglas: str = ""
@@ -32,12 +32,12 @@ pub struct Trabajo {
     pub al_terminar: Vec<Vec<str>>
 }
 
-/// `trabajos/general.toml` y los trabajos, por orden de archivo.
-pub struct Trabajos {
+/// `proyectos/general.toml` y los proyectos, por orden de archivo.
+pub struct Proyectos {
     /// Quien graba.
     pub nombre: str
-    /// Carpeta de la bóveda que contiene una carpeta por trabajo.
-    pub areas: str
+    /// Carpeta de la bóveda que contiene una carpeta por proyecto.
+    pub carpeta: str
     pub sin_clasificar: str = "Reuniones sin clasificar"
     pub otras: str = "Otras reuniones"
     pub confianza_minima: f64 = 0.75
@@ -45,17 +45,17 @@ pub struct Trabajos {
     /// Archivo con una dirección ICS por línea.
     pub ics: str = ""
     pub al_terminar: Vec<Vec<str>>
-    pub lista: Vec<Trabajo>
+    pub lista: Vec<Proyecto>
 }
 
-pub fn Trabajos.trabajo(t: Trabajos, id: str) -> Option<Trabajo> {
+pub fn Proyectos.proyecto(t: Proyectos, id: str) -> Option<Proyecto> {
     for x in t.lista { if x.id == id { return .Some(x.clone()) } }
     .None
 }
 
 /// El nombre que ve el usuario.
-pub fn Trabajos.nombre_de(t: Trabajos, id: str) -> str {
-    match t.trabajo(id) { .Some(x) => x.nombre.clone(), .None => "Otra" }
+pub fn Proyectos.nombre_de(t: Proyectos, id: str) -> str {
+    match t.proyecto(id) { .Some(x) => x.nombre.clone(), .None => "Otra" }
 }
 
 priv fn mal(causa: str) -> nucleo.ErrorMotor { .Permanente { causa: causa.clone() } }
@@ -128,13 +128,13 @@ priv fn tabla(archivo: str, fuente: str) -> Vec<toml.Entry> fails { nucleo.Error
     seccion(archivo, raiz)?
 }
 
-priv fn leer_general(fuente: str) -> Trabajos fails { nucleo.ErrorMotor } {
-    let t = Trabajos { nombre: "", areas: "", al_terminar: [], lista: [] }
+priv fn leer_general(fuente: str) -> Proyectos fails { nucleo.ErrorMotor } {
+    let t = Proyectos { nombre: "", carpeta: "", al_terminar: [], lista: [] }
     for e in tabla("general.toml", fuente)? {
         let donde = "general.toml: ${e.key}"
         match e.key {
             "nombre" => t.nombre = una_linea(texto(donde, e.value)?)
-            "areas" => t.areas = ruta(donde, e.value)?
+            "carpeta" => t.carpeta = ruta(donde, e.value)?
             "sin_clasificar" => t.sin_clasificar = carpeta(donde, e.value)?
             "otras" => t.otras = carpeta(donde, e.value)?
             "confianza_minima" => match e.value {
@@ -147,13 +147,11 @@ priv fn leer_general(fuente: str) -> Trabajos fails { nucleo.ErrorMotor } {
             _ => fail mal("$donde no existe")
         }
     }
-    if t.nombre.is_empty() { fail mal("general.toml: falta nombre, el de quien graba") }
-    if t.areas.is_empty() { fail mal("general.toml: falta areas, la carpeta de Obsidian con los trabajos") }
     t
 }
 
-priv fn leer_trabajo(id: str, fuente: str) -> Trabajo fails { nucleo.ErrorMotor } {
-    let t = Trabajo { id: id.clone(), nombre: "", contexto: [], al_terminar: [] }
+priv fn leer_proyecto(id: str, fuente: str) -> Proyecto fails { nucleo.ErrorMotor } {
+    let t = Proyecto { id: id.clone(), nombre: "", contexto: [], al_terminar: [] }
     for e in tabla("$id.toml", fuente)? {
         let donde = "$id.toml: ${e.key}"
         match e.key {
@@ -198,16 +196,39 @@ priv fn leer_trabajo(id: str, fuente: str) -> Trabajo fails { nucleo.ErrorMotor 
     t
 }
 
-/// Lee `Rutas.config()/trabajos/`. Sirve también para pintar los botones con que se elige trabajo.
-pub fn Trabajos.cargar(r: nucleo.Rutas) -> Trabajos needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
-    let dir = "${r.config}/trabajos"
-    let t = leer_general(leer("$dir/general.toml")?)?
+@derive(std.Json)
+priv struct Boveda { path: str, open: bool = false }
+
+@derive(std.Json)
+priv struct Bovedas { vaults: Map<str, Boveda> }
+
+/// La bóveda abierta en Obsidian, o la única que hay. Entre varias cerradas no se adivina: alguna puede ser compartida.
+priv fn boveda(r: nucleo.Rutas) -> Option<str> needs { std.sys.Fs } {
+    let texto = leer("${std.path.parent(r.config) ?? "/"}/obsidian/obsidian.json") catch { _ => return .None }
+    let b: Bovedas = std.json.decode<Bovedas>(texto) catch { std.json.Bad { .. } => return .None }
+    for (_, v) in b.vaults.entries() {
+        if v.open || b.vaults.len() == 1 { return .Some(v.path.clone()) }
+    }
+    .None
+}
+
+/// Lee `Rutas.config()/proyectos/`. Todo es opcional: sin archivos, las notas van a la bóveda de Obsidian.
+/// Sirve también para pintar los botones con que se elige proyecto.
+pub fn Proyectos.cargar(r: nucleo.Rutas) -> Proyectos needs { std.sys.Fs } fails { nucleo.ErrorMotor } {
+    let dir = "${r.config}/proyectos"
+    let hay = existe(dir)
+    let t = leer_general(if hay && existe("$dir/general.toml") { leer("$dir/general.toml")? } else { "" })?
+    if t.nombre.is_empty() { t.nombre = (nucleo.Config.cargar(r) catch { nucleo.ErrorConfig { causa } => fail mal("config.toml: $causa") }).yo.clone() }
+    if t.carpeta.is_empty() {
+        t.carpeta = boveda(r) ?? { fail mal("no encuentro tu bóveda de Obsidian: ábrela una vez o pon carpeta en $dir/general.toml") }
+    }
+    if !hay { return t }
     let archivos = try { std.sys.Fs.list(dir)? } catch { e => fail mal("$dir: ${std.sys.IoKind.message(e.kind)}") }
     for a in archivos {
         if !a.name.ends_with(".toml") || a.name == "general.toml" { continue }
         let id = std.text.strip_suffix(a.name, ".toml") ?? ""
-        if !nucleo.id_valido(id) || id == "otra" { fail mal("$dir/${a.name}: ese nombre no sirve para un trabajo") }
-        t.lista.push(leer_trabajo(id, leer("$dir/${a.name}")?)?)
+        if !nucleo.id_valido(id) || id == "otra" { fail mal("$dir/${a.name}: ese nombre no sirve para un proyecto") }
+        t.lista.push(leer_proyecto(id, leer("$dir/${a.name}")?)?)
     }
     t
 }

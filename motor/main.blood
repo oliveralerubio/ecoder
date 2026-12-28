@@ -165,7 +165,7 @@ priv fn importar(ruta: str, r: nucleo.Rutas) needs { std.sys.Host } fails { Avis
 }
 
 priv fn asignar(args: Vec<str>, r: nucleo.Rutas) needs { std.sys.Host, resumen.Programas } fails { Aviso, nucleo.ErrorMotor, nucleo.ErrorDisco } {
-    if args.len() != 3 { fail no("Uso: ecoder asignar ID PARTE TRABAJO") }
+    if args.len() != 3 { fail no("Uso: ecoder asignar ID PARTE PROYECTO") }
     let m = nucleo.Reunion.leer(r, args[0])?
     let parte = std.num.parse_u64(args[1]) catch { _ => fail no("PARTE es 0 o 1") }
     let res = resumen.asignar(m, parte, args[2], nucleo.Transcripcion.leer(r, m.id)?, r, config(r)?)?
@@ -196,7 +196,7 @@ priv fn diagnostico(r: nucleo.Rutas) -> u8 needs { std.sys.Host, asr.Nativo } {
             match try k.elegir(n) {
                 .Ok(e) => {
                     let esta = e.instalado(r)
-                    linea(esta, if esta { "modelo $n" } else { "modelo $n: falta, se descargará al usarlo" })
+                    linea(esta, if esta { "modelo $n" } else { "modelo $n: falta, se descargará al usarlo (${e.archivo.bytes / 1_000_000} MB)" })
                 }
                 .Err(_) => { linea(false, "modelo $n: no existe"); bien = false }
             }
@@ -211,6 +211,12 @@ priv fn diagnostico(r: nucleo.Rutas) -> u8 needs { std.sys.Host, asr.Nativo } {
         let ok = (try nube.Acceso.abrir(p)).is_ok()
         linea(ok, "clave de ${p.nombre}")
         if !ok { bien = false }
+    }
+    if c.resumen != "ninguno" {
+        match try resumen.Proyectos.cargar(r) {
+            .Ok(t) => linea(true, "resúmenes en ${t.carpeta}${if t.lista.is_empty() { "" } else { " · ${t.lista.len()} proyectos" }}")
+            .Err(.Permanente { causa } | .Temporal { causa, .. }) => { linea(false, "resúmenes: $causa"); bien = false }
+        }
     }
     for g in nube.consumo(nube.ruta_consumo(r)) { decir("  ${g.mes}: ${g.ms / 60_000} min enviados a ${g.proveedor}") }
     if bien { 0 } else { 1 }

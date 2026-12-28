@@ -40,7 +40,7 @@ ecoder lista                    últimas reuniones y su estado
 ecoder importar ARCHIVO         procesa un audio externo
 ecoder procesar ID [--modelo M] repite la transcripción de una reunión
 ecoder resumir ID               repite solo el resumen
-ecoder asignar ID PARTE TRABAJO pone el trabajo de una reunión
+ecoder asignar ID PARTE PROYECTO pone el proyecto de una reunión
 ecoder modelos [listar|descargar|usar|borrar] [M]
 ecoder voces [listar|nombrar|unir|borrar]
 ecoder panel                    abre la ventana

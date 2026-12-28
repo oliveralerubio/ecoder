@@ -19,7 +19,34 @@ ecoder panel           # the window
 ecoder ayuda           # every command
 ```
 
-You need Linux with PipeWire, a GPU with Vulkan (it also runs on the CPU, more slowly), `curl`, `ffmpeg`, `libnotify`, `clang`, `bubblewrap` and `jq`. Settings live in `~/.config/ecoder/config.toml` ([every key](specs/01-arquitectura.md)), and the jobs used to classify and summarize meetings in `~/.config/ecoder/trabajos/`.
+It works on any Omarchy with an Intel or AMD processor that has AVX2 (2013-2015 onwards); ARM is not supported. The installer adds whatever is missing and, the first time, asks whether to set up **F10** to record, **SUPER+ALT+M** for the window and a bar indicator (Omarchy 4). It never changes a shortcut you already use. To add them later: `./instalar.sh omarchy`.
+
+A GPU with Vulkan is faster, but the CPU is enough. The first meeting downloads the models, a few GB. On another Linux with PipeWire you also need `curl`, `ffmpeg`, `libnotify`, `clang`, `bubblewrap`, `jq` and `libarchive`.
+
+## Summaries and projects
+
+To get summaries, just choose an AI in `~/.config/ecoder/config.toml` ([every key](specs/01-arquitectura.md)). Notes go to `Reuniones`, in the vault you have open in Obsidian:
+
+```toml
+[resumen]
+motor = "claude"
+
+[proveedor.claude]
+tipo = "claude"
+clave = "env:ANTHROPIC_API_KEY"   # or "cmd:command that prints it"
+```
+
+The service must see that variable; `cmd:` does not need it.
+
+To split meetings by job, client or topic, create one file per project in `~/.config/ecoder/proyectos/`. Only the name is required:
+
+```toml
+# ~/.config/ecoder/proyectos/shop.toml
+nombre = "Shop"
+reglas = "Anything about orders and suppliers belongs here."
+```
+
+Ecoder decides which project each meeting belongs to, leaves the note in `Shop/Reuniones` and asks when in doubt. [Spec 05](specs/05-resumen.md) explains the other options.
 
 ## Measured
 
