@@ -74,8 +74,22 @@ priv fn aviso_lista(titulo: str, nota: str) -> Aviso {
     Aviso { titulo: con_nombre("Reunión lista", titulo), botones: if nota.is_empty() { [] } else { [("abrir", "Abrir nota")] }, dura_ms: 30 * SEGUNDO, vida_ms: MINUTO }
 }
 
+/// La respuesta que abre la ventana: también vale pulsar el aviso fuera de los botones.
+priv fn abre_ventana(p: nucleo.Pregunta) -> Option<u64> {
+    for i in 0..p.respuestas.len() { if !p.respuestas[i].orden.is_empty() && p.respuestas[i].orden[0] == "panel" { return .Some(i) } }
+    .None
+}
+
+/// Qué respuesta es el botón pulsado. `default` es el aviso mismo.
+priv fn respuesta_de(p: nucleo.Pregunta, boton: str) -> Option<u64> {
+    if boton == "default" { return abre_ventana(p) }
+    let n = std.num.parse_u64(boton) catch { _ => return .None }
+    if n < p.respuestas.len() { .Some(n) } else { .None }
+}
+
 priv fn aviso_elegir(p: nucleo.Pregunta) -> Aviso {
     let botones: Vec<(str, str)> = []
+    if abre_ventana(p) is .Some(i) { botones.push(("default", p.respuestas[i].texto.clone())) }
     for i in 0..p.respuestas.len() { botones.push(("$i", p.respuestas[i].texto.clone())) }
     Aviso { titulo: p.titulo.clone(), cuerpo: p.cuerpo.clone(), botones, vida_ms: 30 * MINUTO }
 }
@@ -102,4 +116,12 @@ test "los avisos dicen lo que pide el spec" {
     assert aviso_inicio("").titulo == "Grabando" && aviso_falla("transcribir", "falta el modelo").titulo == "No pude transcribir · falta el modelo"
     assert orden_aviso(aviso_pregunta("<b>")).args.contains("&lt;b>")
     assert orden_abrir("/a b/ñ.md").args.contains("/a b/ñ.md")
+}
+
+test "pulsar el aviso de una voz abre la ventana y el de otra pregunta no contesta nada" {
+    let voz = nucleo.Pregunta { titulo: "¿Quién es?", cuerpo: "", respuestas: [nucleo.Respuesta { texto: "Ana", orden: ["voces"] }, nucleo.Respuesta { texto: "Escribir nombre", orden: ["panel", "r1", "v1"] }] }
+    assert orden_aviso(aviso_elegir(voz)).args.contains("default=Escribir nombre")
+    assert respuesta_de(voz, "default") == .Some(1) && respuesta_de(voz, "0") == .Some(0) && respuesta_de(voz, "2") is .None && respuesta_de(voz, "") is .None
+    let otra = nucleo.Pregunta { titulo: "", cuerpo: "", respuestas: [nucleo.Respuesta { texto: "No", orden: ["notas"] }] }
+    assert aviso_elegir(otra).botones.len() == 1 && respuesta_de(otra, "default") is .None
 }

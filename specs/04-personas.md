@@ -31,7 +31,7 @@ Dos personas de la misma reunión nunca reciben el mismo nombre: se queda con é
 
 - Un aviso por voz nueva, como mucho 3 por reunión, empezando por quien más habló.
 - Muestra una frase suya y sugiere nombres de los invitados del calendario a esa hora.
-- «Otro» abre el selector de texto del escritorio. `ecoder voces nombrar` hace lo mismo, y con `--oir` reproduce un trozo.
+- «Escribir nombre», o pulsar el propio aviso, abre la ventana en esa reunión con el cursor en el campo de esa voz (`ecoder panel REUNION VOZ`): los avisos del escritorio no dejan escribir. `ecoder voces nombrar` hace lo mismo, y con `--oir` reproduce un trozo.
 - Si se ignora, no insiste en esa reunión. Vuelve a preguntar si la voz aparece en otra.
 - Al poner un nombre se corrigen las transcripciones donde salió esa voz. En las notas de Obsidian solo se cambia la etiqueta de quien habla, nunca texto editado a mano.
 

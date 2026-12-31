@@ -562,8 +562,7 @@ priv fn Servicio.termina_hijo(mut s: Servicio, fd: u64) needs { std.sys.Host, Li
         .Lista { id } => if boton == "abrir" { s.lanzar(orden_abrir(nucleo.direccion_nota(s.rutas, nucleo.Terminada.leer(s.rutas, id).nota)), .Suelto, 10 * SEGUNDO) }
         .Falla { id } => if boton == "reintentar" { s.reintentar(id, t) }
         .Elegir { pregunta } => {
-            let n = std.num.parse_u64(boton) catch { _ => return }
-            if n >= pregunta.respuestas.len() { return }
+            let .Some(n) = respuesta_de(pregunta, boton) else { return }
             let c = std.sys.command(std.path.join(std.path.parent(s.motor) ?? ".", "ecoder"))
             for x in pregunta.respuestas[n].orden { std.sys.arg(mut c, x) }
             s.lanzar(c, .Suelto, 60 * MINUTO)

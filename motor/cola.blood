@@ -104,7 +104,7 @@ priv fn resumir(m: nucleo.Reunion, r: nucleo.Rutas, c: nucleo.Config) needs { st
     }
     let invitados = resumen.invitados(m, r)
     let voces = personas.cargar(r) catch { personas.ErrorVoces { causa } => fail mal(causa) }
-    for q in personas.preguntas(t, voces) { fin.preguntas.push(pregunta_voz(q, t, invitados)) }
+    for q in personas.preguntas(t, voces) { fin.preguntas.push(pregunta_voz(m.id, q, t, invitados)) }
     fin.guardar(r, m.id) catch { nucleo.ErrorDisco { causa } => fail mal(causa) }
 }
 
@@ -131,7 +131,7 @@ priv fn pregunta_obsidian(boveda: str) -> nucleo.Pregunta {
     }
 }
 
-priv fn pregunta_voz(q: personas.Pregunta, t: nucleo.Transcripcion, invitados: Vec<str>) -> nucleo.Pregunta {
+priv fn pregunta_voz(reunion: str, q: personas.Pregunta, t: nucleo.Transcripcion, invitados: Vec<str>) -> nucleo.Pregunta {
     let nombres: Vec<str> = []
     if !q.sugerencia.is_empty() { nombres.push(q.sugerencia.clone()) }
     for i in invitados {
@@ -140,14 +140,14 @@ priv fn pregunta_voz(q: personas.Pregunta, t: nucleo.Transcripcion, invitados: V
     }
     let p = nucleo.Pregunta { titulo: "¿Quién es?", cuerpo: "«${q.frase}»", respuestas: [] }
     for n in nombres { p.respuestas.push(nucleo.Respuesta { texto: n.clone(), orden: ["voces", "nombrar", q.voz.clone(), n.clone()] }) }
-    p.respuestas.push(nucleo.Respuesta { texto: "Otro", orden: ["panel"] })
+    p.respuestas.push(nucleo.Respuesta { texto: "Escribir nombre", orden: ["panel", reunion.clone(), q.voz.clone()] })
     p
 }
 
 test "se sugieren la sospecha y los invitados que faltan por reconocer" {
     let t = nucleo.Transcripcion { motor: "", modelo: "", tramos: [], personas: [nucleo.Persona { id: "a", nombre: "Ana" }, nucleo.Persona { id: "b", nombre: "Eva", dudosa: true }] }
     let q = personas.Pregunta { voz: "v1", sugerencia: "Eva", origen: "sistema", frase: "hola", inicio_ms: 0, fin_ms: 1 }
-    let p = pregunta_voz(q, t, ["Ana", "Eva", "Luis"])
-    assert [x.texto.clone() for x in p.respuestas] == ["Eva", "Luis", "Otro"]
-    assert p.respuestas[1].orden == ["voces", "nombrar", "v1", "Luis"]
+    let p = pregunta_voz("r1", q, t, ["Ana", "Eva", "Luis"])
+    assert [x.texto.clone() for x in p.respuestas] == ["Eva", "Luis", "Escribir nombre"]
+    assert p.respuestas[1].orden == ["voces", "nombrar", "v1", "Luis"] && p.respuestas[2].orden == ["panel", "r1", "v1"]
 }

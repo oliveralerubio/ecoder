@@ -100,6 +100,8 @@ pub struct Panel {
     pub lista: ui.VList
 
     pub elegida: str = ""
+    /// La voz por la que se abrió la ventana, hasta poner el cursor en su campo.
+    pub por_nombrar: str = ""
     pub transcripcion: Option<nucleo.Transcripcion> = .None
     pub error_detalle: str = ""
     pub nota: str = ""
@@ -132,6 +134,9 @@ pub struct Panel {
 
 const ALTO_DIA: f32 = 34.0
 const ALTO_REUNION: f32 = 56.0
+/// Lo que hay sobre la primera voz por nombrar, y lo que ocupa cada una con su separación.
+const ALTO_CABEZA_VOCES: f32 = 64.0
+const ALTO_VOZ: f32 = 71.0
 
 /// Alto de la ventana antes de medirla: el primer cuadro pinta de más y el segundo ya lo sabe.
 priv const ALTO_INICIAL: f32 = 800.0
@@ -234,6 +239,14 @@ priv fn asomar(mut s: Panel) {
     }
 }
 
+/// Desde el principio, baja lo justo para ver el campo de esa voz.
+priv fn asomar_voz(mut s: Panel, ix: u64) {
+    let antes: u64 = 0
+    if s.transcripcion is .Some(t) { for i in 0..std.num.min<u64>(ix, t.personas.len()) { if sin_nombre(t.personas[i]) { antes += 1 } } }
+    let abajo = ALTO_CABEZA_VOCES + ALTO_VOZ * (antes + 1).to_f32()
+    let _ = s.detalle.scroll_to(std.num.max<i64>(0, ui.engine.units(abajo) - s.detalle.view))
+}
+
 priv fn mover(mut s: Panel, pasos: i64) {
     let ids: Vec<u64> = []
     let actual: i64 = -1
@@ -288,6 +301,21 @@ pub fn Panel.poner_transcripcion(mut s: Panel, move t: Option<nucleo.Transcripci
     }
     s.nombres = move nombres
     s.transcripcion = move t
+}
+
+/// El mensaje que lleva al campo de la voz pedida, una sola vez y cuando ya está pintado: antes no puede recibir el cursor.
+pub fn Panel.voz_pedida(mut s: Panel, w: ui.Scene<Msg>) -> Option<Msg> {
+    if s.por_nombrar.is_empty() { return .None }
+    let .Some(t) = s.transcripcion else { return .None }
+    for i in 0..t.personas.len() {
+        if t.personas[i].voz != s.por_nombrar || !sin_nombre(t.personas[i]) { continue }
+        if w.slab.v.decl.find(id_voz(i)) is .None { return .None }
+        s.por_nombrar = ""
+        return .Some(.EnfocarVoz(i))
+    }
+    // Ya tiene nombre: basta con abrir su reunión.
+    s.por_nombrar = ""
+    .None
 }
 
 priv fn primera_linea(s: str) -> str {
@@ -419,7 +447,7 @@ pub fn on(mut s: Panel, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             let id = s.elegida.clone()
             pedir(mut s, .Reunion(id), ["voces", "nombrar", voz, nombre])
         }
-        .EnfocarVoz(ix) => { let _ = s.detalle.scroll_to(0); cmds.focus(id_voz(ix)) }
+        .EnfocarVoz(ix) => { asomar_voz(mut s, ix); cmds.focus(id_voz(ix)) }
         .Descargar(variante) => {
             if s.descarga is .None {
                 pedir(mut s, .Descarga, ["modelos", "descargar", variante.clone()])

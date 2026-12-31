@@ -44,7 +44,7 @@ Al arrancar, toda reunión en `grabando` es de un corte. Se recorta el FLAC al �
 | Empieza | Grabando · {nombre} | Descartar |
 | Empieza, con `automatica = false` | ¿Grabo esta reunión? | Grabar, Ahora no |
 | Lista | Reunión lista · {título} | Abrir nota |
-| Voz nueva | ¿Quién es? «{frase suya}» | hasta 3 nombres sugeridos, Otro |
+| Voz nueva | ¿Quién es? «{frase suya}» | hasta 3 nombres sugeridos, Escribir nombre |
 | Falla sin remedio | No pude {paso} · {causa} | Reintentar |
 
 El de inicio dura 20 segundos; después se puede usar `ecoder descartar`. Mientras graba, el indicador de la barra está encendido, si se añadió con `./instalar.sh omarchy`.

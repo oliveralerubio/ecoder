@@ -97,6 +97,33 @@ test "nombrar una voz escribiendo y con Intro" {
     assert !nombre_valido("--borrar") && !nombre_valido("  ")
 }
 
+test "abierta desde el aviso, pide una vez el campo de esa voz" {
+    let s = ejemplo()
+    s.elegida = "r8"
+    s.por_nombrar = "v_03"
+    let x = sala(mut s, 720.0, 480.0)
+    s.poner_transcripcion(.Some(transcripcion_de(20)), "", "")
+    // Leída pero sin pintar, el campo aún no existe.
+    assert s.voz_pedida(x.e) is .None
+    pintar(mut x, mut s)
+    assert s.voz_pedida(x.e) is .Some(.EnfocarVoz(3))
+    assert s.voz_pedida(x.e) is .None
+}
+
+test "con muchas voces, la pedida queda a la vista" {
+    let s = ejemplo()
+    s.elegida = "r8"
+    let t = transcripcion_de(20)
+    t.personas = [nucleo.Persona { id: "p$i", nombre: "Persona $i", voz: "v_$i" } for i in 0..8u64]
+    s.poner_transcripcion(.Some(t), "", "")
+    let x = sala(mut s, 720.0, 480.0)
+    for i in [7u64, 0, 4] {
+        hacer(mut s, .EnfocarVoz(i))
+        pintar(mut x, mut s)
+        assert x.e.rect_of(id_voz(i)) is .Some(r) && r.y > 150.0 && r.y + r.h <= 480.0
+    }
+}
+
 test "solo se declara lo que se ve de una reunión de dos horas y de cientos de reuniones" {
     let s = abierto(3000)
     let muchas: Vec<Ficha> = []
